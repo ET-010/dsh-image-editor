@@ -7,6 +7,10 @@ window.__ModuleLoader__.load({
     const NS = 'dsh-image-editor';
     const MAX_EDGE = 2560;
     const HISTORY_LIMIT = 12;
+    const EMPTY_LIST = [];
+    function selectAttachmentIds(state) {
+      return state && state.attachmentIds ? state.attachmentIds : EMPTY_LIST;
+    }
     const COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#111827', '#ffffff'];
     const TOOLS = [
       { id: 'pen', key: 'tool.pen', d: 'M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z M15 5l4 4' },
@@ -605,6 +609,16 @@ window.__ModuleLoader__.load({
           if (drafts.length === 0) throw new Error(t('unavailable'));
           const ok = inputActions.addAttachments(drafts.map(function (d) { return d.id; }));
           if (ok === false) throw new Error(t('busy'));
+          // Editing a pending composer attachment replaces that draft: the edited
+          // copy is already admitted above, now drop the original thumbnail and
+          // release its browser-owned object/preview URL.
+          const replaceId = target && target.replaceDraftId;
+          if (replaceId && typeof inputActions.removeAttachment === 'function') {
+            const removed = inputActions.removeAttachment(replaceId);
+            if (removed !== false && typeof conversation.releaseDraftAttachment === 'function') {
+              conversation.releaseDraftAttachment(replaceId);
+            }
+          }
           setSaving(false);
           onDone();
         } catch (error) {
@@ -840,12 +854,54 @@ window.__ModuleLoader__.load({
     function ImageEditorDock(props) {
       const sessionId = props.sessionId;
       const useSession = props.useSession;
+      const useInput = props.useInput;
       const inputActions = props.inputActions;
       const conversationOf = props.conversationOf;
       const t = props.t;
       const [, force] = React.useState(0);
       React.useEffect(function () {
         return subscribeEditor(function () { force(function (n) { return n + 1; }); });
+      }, []);
+      // Pending (uploaded, not yet sent) image attachments currently in this
+      // composer: their preview URLs are what the official thumbnail rail shows.
+      const hookIds = typeof useInput === 'function' ? useInput(selectAttachmentIds) : null;
+      const pendingIds = hookIds || (props.input && props.input.attachmentIds) || EMPTY_LIST;
+      const pendingRef = React.useRef(new Map());
+      pendingRef.current = React.useMemo(function () {
+        const map = new Map();
+        const conversation = conversationOf();
+        if (!conversation || typeof conversation.resolveDraftAttachments !== 'function' || pendingIds.length === 0) return map;
+        try {
+          const resolved = conversation.resolveDraftAttachments(pendingIds) || [];
+          for (let i = 0; i < resolved.length; i++) {
+            const a = resolved[i];
+            if (a && a.kind === 'image' && a.previewUrl) {
+              map.set(a.previewUrl, {
+                id: a.id,
+                url: a.previewUrl,
+                name: a.file && a.file.name ? a.file.name : '',
+                mediaType: a.file && a.file.type ? a.file.type : 'image/png',
+              });
+            }
+          }
+        } catch (e) { /* stale ids are pruned by the input hub */ }
+        return map;
+      }, [pendingIds, conversationOf]);
+      React.useEffect(function () {
+        // Right-clicking a pending thumbnail in the official attachments rail
+        // opens the editor on that draft instead of the browser's image menu.
+        function onPendingContextMenu(e) {
+          const el = e.target;
+          if (!el || el.tagName !== 'IMG' || typeof el.closest !== 'function') return;
+          if (!el.closest('[data-slot="conversation.input.attachments"]')) return;
+          const entry = pendingRef.current.get(el.currentSrc || el.src);
+          if (!entry) return;
+          e.preventDefault();
+          e.stopPropagation();
+          openEditor({ url: entry.url, name: entry.name, mediaType: entry.mediaType, replaceDraftId: entry.id });
+        }
+        document.addEventListener('contextmenu', onPendingContextMenu, true);
+        return function () { document.removeEventListener('contextmenu', onPendingContextMenu, true); };
       }, []);
       const ordinaryFlag = useSession(function (snapshot) {
         return snapshot ? snapshot.subagent === null : true;

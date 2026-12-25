@@ -1,7 +1,7 @@
 {
   "name": "dsh-image-editor",
-  "version": "0.1.0",
-  "description": "Right-click an image in a DeepSeek Harness conversation to draw, annotate or crop it, then stage the edited result as a pending attachment in the message composer.",
+  "version": "0.2.0",
+  "description": "Right-click an image in a DeepSeek Harness conversation (or a pending attachment in the composer) to draw, annotate or crop it, then keep the edited result as a pending attachment in the message composer.",
   "license": "MIT",
   "type": "module",
   "keywords": [
