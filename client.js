@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     }
     const COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#111827', '#ffffff'];
     const TOOLS = [
+      { id: 'pan', key: 'tool.pan', d: 'M9 2h6a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5Z M12 2v7' },
       { id: 'pen', key: 'tool.pen', d: 'M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z M15 5l4 4' },
       { id: 'line', key: 'tool.line', d: 'M5 19L19 5' },
       { id: 'arrow', key: 'tool.arrow', d: 'M5 19L19 5 M11 5h8v8' },
@@ -30,6 +31,7 @@ window.__ModuleLoader__.load({
     const zh = {
       'title': '编辑图片',
       'menu.edit': '编辑图片',
+      'tool.pan': '拖动',
       'tool.pen': '画笔',
       'tool.line': '直线',
       'tool.arrow': '箭头',
@@ -49,7 +51,7 @@ window.__ModuleLoader__.load({
       'color.label': '颜色',
       'width.label': '线宽',
       'text.placeholder': '输入文字，回车确认',
-      'hint': '拖动绘制；文字工具点击画布后输入；序号工具点击图片依次放置 1、2、3…；Ctrl+滚轮缩放；Ctrl+Z 撤销，Ctrl+Y 重做',
+      'hint': '拖动绘制；文字工具点击画布后输入；序号工具点击图片依次放置 1、2、3…；「拖动」工具或图片外的空白处可移动放大后的图片；Ctrl+滚轮缩放；Ctrl+Z 撤销，Ctrl+Y 重做',
       'loading': '正在加载图片…',
       'loadFailed': '图片加载失败：{message}',
       'exportFailed': '导出图片失败',
@@ -63,6 +65,7 @@ window.__ModuleLoader__.load({
     const en = {
       'title': 'Edit image',
       'menu.edit': 'Edit image',
+      'tool.pan': 'Drag',
       'tool.pen': 'Brush',
       'tool.line': 'Line',
       'tool.arrow': 'Arrow',
@@ -82,7 +85,7 @@ window.__ModuleLoader__.load({
       'color.label': 'Color',
       'width.label': 'Stroke width',
       'text.placeholder': 'Type text, press Enter',
-      'hint': 'Drag to draw; with Text, click the canvas then type; with Number, click the image to drop 1, 2, 3…; Ctrl+wheel zoom; Ctrl+Z undo, Ctrl+Y redo',
+      'hint': 'Drag to draw; with Text, click the canvas then type; with Number, click the image to drop 1, 2, 3…; use Drag, or the empty stage around the picture, to move a zoomed image; Ctrl+wheel zoom; Ctrl+Z undo, Ctrl+Y redo',
       'loading': 'Loading image…',
       'loadFailed': 'Failed to load image: {message}',
       'exportFailed': 'Failed to export image',
@@ -391,6 +394,7 @@ window.__ModuleLoader__.load({
       const [zoom, setZoom] = React.useState(1);
       const [fit, setFit] = React.useState(1);
       const [natural, setNatural] = React.useState({ w: 0, h: 0 });
+      const [panning, setPanning] = React.useState(false);
 
       const dialogRef = React.useRef(null);
       const canvasRef = React.useRef(null);
@@ -405,6 +409,7 @@ window.__ModuleLoader__.load({
       const zoomRef = React.useRef(1);
       const fitRef = React.useRef(1);
       const zoomAnchorRef = React.useRef(null);
+      const panRef = React.useRef(null);
       const doneRef = React.useRef(onDone);
       doneRef.current = onDone;
       zoomRef.current = zoom;
@@ -663,10 +668,54 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // Drag-to-pan: the Drag tool moves the picture from anywhere on it; the
+      // empty stage around the picture also moves a zoomed image in any tool.
+      function beginPan(e, captureEl) {
+        const stage = stageRef.current;
+        if (!stage) return;
+        panRef.current = {
+          id: e.pointerId,
+          x: e.clientX,
+          y: e.clientY,
+          sl: stage.scrollLeft,
+          st: stage.scrollTop,
+        };
+        setPanning(true);
+        try {
+          if (captureEl && captureEl.setPointerCapture) captureEl.setPointerCapture(e.pointerId);
+        } catch (e2) { /* unsupported */ }
+        e.preventDefault();
+      }
+
+      function movePan(e) {
+        const p = panRef.current;
+        const stage = stageRef.current;
+        if (!p || !stage || e.pointerId !== p.id) return;
+        stage.scrollLeft = p.sl - (e.clientX - p.x);
+        stage.scrollTop = p.st - (e.clientY - p.y);
+      }
+
+      function endPan(e) {
+        if (!panRef.current) return;
+        panRef.current = null;
+        setPanning(false);
+        if (e && e.currentTarget) {
+          try {
+            if (e.currentTarget.hasPointerCapture && e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          } catch (e2) { /* unsupported */ }
+        }
+      }
+
       function onPointerDown(e) {
         if (e.button !== 0 || loading || loadError || saving) return;
         const canvas = canvasRef.current;
         if (!canvas) return;
+        if (tool === 'pan') {
+          beginPan(e, e.currentTarget);
+          return;
+        }
         const pt = pointOf(e, canvas);
         if (tool === 'text') {
           // Keep focus on the capture input rendered below: without this the
@@ -732,6 +781,7 @@ window.__ModuleLoader__.load({
       }
 
       function onPointerMove(e) {
+        if (panRef.current) { movePan(e); return; }
         const d = drawingRef.current;
         if (!d) return;
         const canvas = canvasRef.current;
@@ -771,6 +821,7 @@ window.__ModuleLoader__.load({
       }
 
       function onPointerUp(e) {
+        if (panRef.current) { endPan(e); return; }
         const d = drawingRef.current;
         if (!d) return;
         const canvas = canvasRef.current;
@@ -827,6 +878,7 @@ window.__ModuleLoader__.load({
       }
 
       function onPointerCancel() {
+        if (panRef.current) { panRef.current = null; setPanning(false); return; }
         cancelDrawing();
       }
 
@@ -1069,6 +1121,16 @@ window.__ModuleLoader__.load({
         // around it, so no empty bands show up on either side.
         h('div', {
           ref: stageRef,
+          onPointerDown: function (e) {
+            if (e.button !== 0) return;
+            if (e.target !== e.currentTarget) return; // only the empty stage around the picture
+            const el = e.currentTarget;
+            if (e.offsetX >= el.clientWidth || e.offsetY >= el.clientHeight) return; // native scrollbar
+            beginPan(e, e.currentTarget);
+          },
+          onPointerMove: function (e) { if (panRef.current) movePan(e); },
+          onPointerUp: function (e) { if (panRef.current) endPan(e); },
+          onPointerCancel: function (e) { if (panRef.current) endPan(e); },
           style: {
             padding: '10px 16px 0', overflow: 'auto', maxHeight: '62vh',
             position: 'relative', display: 'block', textAlign: 'center', lineHeight: 0,
@@ -1093,7 +1155,7 @@ window.__ModuleLoader__.load({
                   width: natural.w > 0 ? (natural.w * fit * zoom) + 'px' : 'auto',
                   height: natural.h > 0 ? (natural.h * fit * zoom) + 'px' : 'auto',
                   maxWidth: 'none', maxHeight: 'none',
-                  cursor: tool === 'text' ? 'text' : 'crosshair',
+                  cursor: tool === 'pan' ? (panning ? 'grabbing' : 'grab') : (tool === 'text' ? 'text' : 'crosshair'),
                   borderRadius: 6, boxShadow: '0 1px 6px rgba(0,0,0,.15)',
                   touchAction: 'none', background: '#ffffff',
                 },
