@@ -205,6 +205,21 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // Tool buttons carry a visible caption under the icon: several glyphs
+    // (line / arrow / crop) read alike at 18px, so the name is what tells
+    // them apart at a glance.
+    function toolButtonStyle(active) {
+      return {
+        minWidth: 42, padding: '4px 5px 3px', display: 'inline-flex', flexDirection: 'column',
+        alignItems: 'center', justifyContent: 'center', gap: 2,
+        border: '1px solid ' + (active ? 'var(--dsw-alias-state-business-primary, #2563eb)' : 'transparent'),
+        borderRadius: 8,
+        background: active ? 'var(--dsw-alias-bg-interactive-selected, rgba(37,99,235,.12))' : 'transparent',
+        color: active ? 'var(--dsw-alias-state-business-primary, #2563eb)' : 'var(--dsw-alias-label-primary, #111827)',
+        cursor: 'pointer', font: 'inherit', lineHeight: 1,
+      };
+    }
+
     function secondaryButtonStyle() {
       return {
         height: 34, padding: '0 14px', borderRadius: 8,
@@ -654,7 +669,7 @@ window.__ModuleLoader__.load({
         return h('button', {
           key: item.id,
           type: 'button',
-          className: 'dsh-ie-icon',
+          className: 'dsh-ie-tool',
           title: t(item.key),
           'aria-label': t(item.key),
           'aria-pressed': active,
@@ -665,8 +680,10 @@ window.__ModuleLoader__.load({
               setTextDraft(null);
             }
           },
-          style: iconButtonStyle(active),
-        }, svgIcon(item.d));
+          style: toolButtonStyle(active),
+        }, svgIcon(item.d), h('span', {
+          style: { fontSize: 11, lineHeight: 1, whiteSpace: 'nowrap', fontWeight: active ? 600 : 400 },
+        }, t(item.key)));
       });
 
       const colorButtons = COLORS.map(function (c) {
@@ -679,7 +696,7 @@ window.__ModuleLoader__.load({
           'aria-pressed': active,
           onClick: function () { setColor(c); },
           style: {
-            width: 22, height: 22, padding: 0, borderRadius: '50%', cursor: 'pointer',
+            width: 20, height: 20, padding: 0, borderRadius: '50%', cursor: 'pointer',
             background: c,
             border: '1px solid rgba(0,0,0,.15)',
             outline: active ? '2px solid var(--dsw-alias-state-business-primary, #2563eb)' : 'none',
@@ -732,7 +749,7 @@ window.__ModuleLoader__.load({
         ),
         // Toolbar
         h('div', {
-          style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '10px 16px 0' },
+          style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, padding: '10px 16px 0' },
         },
           toolButtons,
           divider,
@@ -743,7 +760,7 @@ window.__ModuleLoader__.load({
             type: 'range', min: 1, max: 24, step: 1, value: width,
             'aria-label': t('width.label'),
             onChange: function (e) { setWidth(Number(e.target.value) || 1); },
-            style: { width: 92, margin: 0 },
+            style: { width: 80, margin: 0 },
           }),
           h('span', { style: { fontSize: 12, minWidth: 28 } }, width + 'px'),
           divider,
