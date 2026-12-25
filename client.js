@@ -999,8 +999,10 @@ window.__ModuleLoader__.load({
                 layer.appendChild(node);
               }
               rec.entry = entry;
-              rec.node.style.left = Math.round(r.right - 4) + 'px';
-              rec.node.style.top = Math.round(r.bottom - 18) + 'px';
+              // Right edge of the thumbnail, directly below the official
+              // remove (×) button, so the two actions line up vertically.
+              rec.node.style.left = Math.round(r.right - 24) + 'px';
+              rec.node.style.top = Math.round(r.top + 24) + 'px';
             }
           }
           nodes.forEach(function (rec, id) {
