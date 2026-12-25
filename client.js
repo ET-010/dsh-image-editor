@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
       { id: 'ellipse', key: 'tool.ellipse', d: 'M12 5a8 7 0 1 0 0 14a8 7 0 0 0 0-14' },
       { id: 'text', key: 'tool.text', d: 'M5 5h14 M12 5v14 M9 19h6' },
       { id: 'crop', key: 'tool.crop', d: 'M6 2v14a2 2 0 0 0 2 2h14 M18 22V8a2 2 0 0 0-2-2H2' },
+      { id: 'number', key: 'tool.number', d: 'M12 3.2a8.8 8.8 0 1 0 0 17.6a8.8 8.8 0 0 0 0-17.6 M12 8v8 M9.5 10.5 12 8' },
     ];
 
     /** Simplified Chinese copy. */
@@ -33,6 +34,7 @@ window.__ModuleLoader__.load({
       'tool.ellipse': '椭圆',
       'tool.text': '文字',
       'tool.crop': '裁剪',
+      'tool.number': '序号',
       'action.undo': '撤销',
       'action.redo': '重做',
       'action.cancel': '取消',
@@ -42,7 +44,7 @@ window.__ModuleLoader__.load({
       'color.label': '颜色',
       'width.label': '线宽',
       'text.placeholder': '输入文字，回车确认',
-      'hint': '拖动绘制；文字工具点击画布后输入；Ctrl+Z 撤销，Ctrl+Y 重做',
+      'hint': '拖动绘制；文字工具点击画布后输入；序号工具点击图片依次放置 1、2、3…；Ctrl+Z 撤销，Ctrl+Y 重做',
       'loading': '正在加载图片…',
       'loadFailed': '图片加载失败：{message}',
       'exportFailed': '导出图片失败',
@@ -63,6 +65,7 @@ window.__ModuleLoader__.load({
       'tool.ellipse': 'Ellipse',
       'tool.text': 'Text',
       'tool.crop': 'Crop',
+      'tool.number': 'Number',
       'action.undo': 'Undo',
       'action.redo': 'Redo',
       'action.cancel': 'Cancel',
@@ -72,7 +75,7 @@ window.__ModuleLoader__.load({
       'color.label': 'Color',
       'width.label': 'Stroke width',
       'text.placeholder': 'Type text, press Enter',
-      'hint': 'Drag to draw; with Text, click the canvas then type; Ctrl+Z undo, Ctrl+Y redo',
+      'hint': 'Drag to draw; with Text, click the canvas then type; with Number, click the image to drop 1, 2, 3…; Ctrl+Z undo, Ctrl+Y redo',
       'loading': 'Loading image…',
       'loadFailed': 'Failed to load image: {message}',
       'exportFailed': 'Failed to export image',
@@ -194,6 +197,47 @@ window.__ModuleLoader__.load({
       }, h('path', { d: d }));
     }
 
+    function contrastText(color) {
+      const m = /^#?([0-9a-f]{6})$/i.exec(String(color || ''));
+      if (!m) return '#ffffff';
+      const v = parseInt(m[1], 16);
+      const r = (v >> 16) & 255;
+      const g = (v >> 8) & 255;
+      const b = v & 255;
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      return lum > 0.62 ? '#111827' : '#ffffff';
+    }
+
+    // Number stamp: a filled circle in the current color with a centered
+    // number whose contrast follows the fill. Radius follows the stroke width
+    // slider (a thicker "pen" gives bigger badges); the center is clamped so
+    // the badge stays fully inside the picture.
+    function drawNumber(ctx, x, y, n, color, width, cw, ch) {
+      const r = Math.max(10, 12 + width * 2);
+      const cx = clamp(x, r + 1, Math.max(r + 1, cw - r - 1));
+      const cy = clamp(y, r + 1, Math.max(r + 1, ch - r - 1));
+      const label = String(n);
+      const family = 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      let size = Math.round(r * 1.25);
+      ctx.font = '700 ' + size + 'px ' + family;
+      const tw = ctx.measureText(label).width;
+      const maxW = r * 1.35;
+      if (tw > maxW) {
+        size = Math.max(8, Math.floor(size * maxW / tw));
+        ctx.font = '700 ' + size + 'px ' + family;
+      }
+      ctx.fillStyle = contrastText(color);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, cx, cy + size * 0.04);
+      ctx.restore();
+    }
+
     function iconButtonStyle(active) {
       return {
         width: 34, height: 34, padding: 0, display: 'inline-grid', placeItems: 'center',
@@ -279,6 +323,7 @@ window.__ModuleLoader__.load({
       const canvasRef = React.useRef(null);
       const baseRef = React.useRef(null);
       const historyRef = React.useRef({ undo: [], redo: [] });
+      const numberSeqRef = React.useRef(1);
       const drawingRef = React.useRef(null);
       const textDraftRef = React.useRef(null);
       const textInputRef = React.useRef(null);
@@ -338,6 +383,7 @@ window.__ModuleLoader__.load({
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           historyRef.current = { undo: [], redo: [] };
+          numberSeqRef.current = 1;
           setUndoDepth(0);
           setRedoDepth(0);
           setLoading(false);
@@ -353,7 +399,9 @@ window.__ModuleLoader__.load({
       function pushHistory(url) {
         if (!url) return;
         const hist = historyRef.current;
-        hist.undo.push(url);
+        // Each entry carries the number counter as it stood before that step,
+        // so undo/redo put the "next number" back in sync with the pixels.
+        hist.undo.push({ url: url, seq: numberSeqRef.current });
         if (hist.undo.length > HISTORY_LIMIT) hist.undo.shift();
         hist.redo = [];
         setUndoDepth(hist.undo.length);
@@ -383,9 +431,10 @@ window.__ModuleLoader__.load({
         if (!canvas || hist.undo.length === 0) return;
         const prev = hist.undo.pop();
         const current = snapshot(canvas);
-        if (current) hist.redo.push(current);
+        if (current) hist.redo.push({ url: current, seq: numberSeqRef.current });
         if (hist.redo.length > HISTORY_LIMIT) hist.redo.shift();
-        restoreSnapshot(prev);
+        restoreSnapshot(prev.url);
+        numberSeqRef.current = prev.seq;
         setUndoDepth(hist.undo.length);
         setRedoDepth(hist.redo.length);
       }
@@ -397,9 +446,10 @@ window.__ModuleLoader__.load({
         if (!canvas || hist.redo.length === 0) return;
         const next = hist.redo.pop();
         const current = snapshot(canvas);
-        if (current) hist.undo.push(current);
+        if (current) hist.undo.push({ url: current, seq: numberSeqRef.current });
         if (hist.undo.length > HISTORY_LIMIT) hist.undo.shift();
-        restoreSnapshot(next);
+        restoreSnapshot(next.url);
+        numberSeqRef.current = next.seq;
         setUndoDepth(hist.undo.length);
         setRedoDepth(hist.redo.length);
       }
@@ -470,6 +520,20 @@ window.__ModuleLoader__.load({
           };
           textDraftRef.current = draft;
           setTextDraft(draft);
+          return;
+        }
+        if (tool === 'number') {
+          // One click drops the next number (1, 2, 3, ...). Stop the default
+          // mousedown action (text selection / focus shift) so clicks stay
+          // crisp; no drag state is needed.
+          e.preventDefault();
+          const url = snapshot(canvas);
+          if (url) pushHistory(url);
+          drawNumber(
+            canvas.getContext('2d'), pt.x, pt.y, numberSeqRef.current,
+            color, width, canvas.width, canvas.height,
+          );
+          numberSeqRef.current += 1;
           return;
         }
         const base = baseRef.current || (baseRef.current = document.createElement('canvas'));
