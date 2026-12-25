@@ -760,19 +760,20 @@ window.__ModuleLoader__.load({
             style: iconButtonStyle(false),
           }, svgIcon('M15 14l5-5-5-5 M20 9H10a6 6 0 0 0 0 12h3')),
         ),
-        // Canvas
+        // Canvas: the picture area hugs the image itself — no padded stage
+        // around it, so no empty bands show up on either side.
         h('div', {
-          style: { padding: '10px 16px 0', overflow: 'auto', maxHeight: '62vh' },
-        },
-          h('div', {
-            style: {
-              position: 'relative', display: 'flex', justifyContent: 'center', alignItems: 'center',
-              background: 'var(--dsw-alias-bg-sunken, #f3f4f6)', borderRadius: 10,
-              padding: 10, minHeight: 180,
-            },
+          style: {
+            padding: '10px 16px 0', overflow: 'auto', maxHeight: '62vh',
+            display: 'flex', justifyContent: 'center',
           },
+        },
             h('div', {
-              style: { position: 'relative', display: 'inline-block', lineHeight: 0, maxWidth: '100%' },
+              style: {
+                position: 'relative', display: 'inline-block', lineHeight: 0, maxWidth: '100%',
+                minWidth: loading || loadError ? 220 : undefined,
+                minHeight: loading || loadError ? 130 : undefined,
+              },
             },
               h('canvas', {
                 ref: canvasRef,
@@ -840,7 +841,6 @@ window.__ModuleLoader__.load({
                 color: 'var(--dsw-alias-danger, #dc2626)',
               },
             }, t('loadFailed', { message: loadError })) : null,
-          ),
         ),
         // Footer
         h('div', {
