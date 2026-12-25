@@ -1,0 +1,909 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-image-editor',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+
+    const NS = 'dsh-image-editor';
+    const MAX_EDGE = 2560;
+    const HISTORY_LIMIT = 12;
+    const COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#111827', '#ffffff'];
+    const TOOLS = [
+      { id: 'pen', key: 'tool.pen', d: 'M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z M15 5l4 4' },
+      { id: 'line', key: 'tool.line', d: 'M5 19L19 5' },
+      { id: 'arrow', key: 'tool.arrow', d: 'M5 19L19 5 M11 5h8v8' },
+      { id: 'rect', key: 'tool.rect', d: 'M4 6h16v12H4z' },
+      { id: 'ellipse', key: 'tool.ellipse', d: 'M12 5a8 7 0 1 0 0 14a8 7 0 0 0 0-14' },
+      { id: 'text', key: 'tool.text', d: 'M5 5h14 M12 5v14 M9 19h6' },
+      { id: 'crop', key: 'tool.crop', d: 'M6 2v14a2 2 0 0 0 2 2h14 M18 22V8a2 2 0 0 0-2-2H2' },
+    ];
+
+    /** Simplified Chinese copy. */
+    const zh = {
+      'title': '编辑图片',
+      'menu.edit': '编辑图片',
+      'tool.pen': '画笔',
+      'tool.line': '直线',
+      'tool.arrow': '箭头',
+      'tool.rect': '矩形',
+      'tool.ellipse': '椭圆',
+      'tool.text': '文字',
+      'tool.crop': '裁剪',
+      'action.undo': '撤销',
+      'action.redo': '重做',
+      'action.cancel': '取消',
+      'action.done': '完成',
+      'action.close': '关闭',
+      'color.label': '颜色',
+      'width.label': '线宽',
+      'text.placeholder': '输入文字，回车确认',
+      'hint': '拖动绘制；文字工具点击画布后输入；Ctrl+Z 撤销，Ctrl+Y 重做',
+      'loading': '正在加载图片…',
+      'loadFailed': '图片加载失败：{message}',
+      'exportFailed': '导出图片失败',
+      'unavailable': '当前会话暂不可用，请稍后重试',
+      'busy': '当前会话正在提交，请稍后再试',
+      'saving': '正在放入输入框…',
+      'preview.alt': '图片预览',
+    };
+
+    /** English copy. */
+    const en = {
+      'title': 'Edit image',
+      'menu.edit': 'Edit image',
+      'tool.pen': 'Brush',
+      'tool.line': 'Line',
+      'tool.arrow': 'Arrow',
+      'tool.rect': 'Rectangle',
+      'tool.ellipse': 'Ellipse',
+      'tool.text': 'Text',
+      'tool.crop': 'Crop',
+      'action.undo': 'Undo',
+      'action.redo': 'Redo',
+      'action.cancel': 'Cancel',
+      'action.done': 'Done',
+      'action.close': 'Close',
+      'color.label': 'Color',
+      'width.label': 'Stroke width',
+      'text.placeholder': 'Type text, press Enter',
+      'hint': 'Drag to draw; with Text, click the canvas then type; Ctrl+Z undo, Ctrl+Y redo',
+      'loading': 'Loading image…',
+      'loadFailed': 'Failed to load image: {message}',
+      'exportFailed': 'Failed to export image',
+      'unavailable': 'The session is unavailable right now. Please try again shortly.',
+      'busy': 'The composer is submitting. Please try again shortly.',
+      'saving': 'Adding to composer…',
+      'preview.alt': 'Image preview',
+    };
+
+    // ------------------------------------------------------------------
+    // Module-scoped store: the image menu sets the pending target; the dock
+    // component rendered inside the Session's composer shows the dialog and
+    // owns the draft-attachment hand-off into that Session.
+    // ------------------------------------------------------------------
+    const editor = { target: null, seq: 0, listeners: new Set() };
+    function emitEditor() {
+      for (const listener of editor.listeners) {
+        try { listener(); } catch (e) { /* keep other listeners alive */ }
+      }
+    }
+    function openEditor(target) {
+      editor.target = target;
+      editor.seq += 1;
+      emitEditor();
+    }
+    function closeEditor() {
+      if (editor.target === null) return;
+      editor.target = null;
+      editor.seq += 1;
+      emitEditor();
+    }
+    function subscribeEditor(listener) {
+      editor.listeners.add(listener);
+      return function () { editor.listeners.delete(listener); };
+    }
+
+    // ------------------------------------------------------------------
+    // Small helpers.
+    // ------------------------------------------------------------------
+    function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+
+    function loadImage(src) {
+      return new Promise(function (resolve, reject) {
+        const img = new Image();
+        img.onload = function () { resolve(img); };
+        img.onerror = function () { reject(new Error('image load error')); };
+        img.src = src;
+      });
+    }
+
+    function snapshot(canvas) {
+      try { return canvas.toDataURL('image/png'); } catch (e) { return null; }
+    }
+
+    function normRect(a, b) {
+      return {
+        x: Math.min(a.x, b.x),
+        y: Math.min(a.y, b.y),
+        w: Math.abs(a.x - b.x),
+        h: Math.abs(a.y - b.y),
+      };
+    }
+
+    function pointOf(e, canvas) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: (e.clientX - rect.left) * canvas.width / rect.width,
+        y: (e.clientY - rect.top) * canvas.height / rect.height,
+      };
+    }
+
+    function drawShape(ctx, toolId, from, to, color, width) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (toolId === 'line') {
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+      } else if (toolId === 'arrow') {
+        const angle = Math.atan2(to.y - from.y, to.x - from.x);
+        const head = Math.max(12, width * 4);
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(to.x, to.y);
+        ctx.lineTo(to.x - head * Math.cos(angle - Math.PI / 7), to.y - head * Math.sin(angle - Math.PI / 7));
+        ctx.lineTo(to.x - head * Math.cos(angle + Math.PI / 7), to.y - head * Math.sin(angle + Math.PI / 7));
+        ctx.closePath();
+        ctx.fill();
+      } else if (toolId === 'rect') {
+        ctx.strokeRect(
+          Math.min(from.x, to.x), Math.min(from.y, to.y),
+          Math.abs(to.x - from.x), Math.abs(to.y - from.y),
+        );
+      } else if (toolId === 'ellipse') {
+        ctx.beginPath();
+        ctx.ellipse(
+          (from.x + to.x) / 2, (from.y + to.y) / 2,
+          Math.abs(to.x - from.x) / 2, Math.abs(to.y - from.y) / 2,
+          0, 0, Math.PI * 2,
+        );
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function svgIcon(d) {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 18, height: 18,
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.8,
+        strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      }, h('path', { d: d }));
+    }
+
+    function iconButtonStyle(active) {
+      return {
+        width: 34, height: 34, padding: 0, display: 'inline-grid', placeItems: 'center',
+        border: '1px solid ' + (active ? 'var(--dsw-alias-brand-primary, #2563eb)' : 'transparent'),
+        borderRadius: 8,
+        background: active ? 'var(--dsw-alias-bg-interactive-selected, rgba(37,99,235,.12))' : 'transparent',
+        color: active ? 'var(--dsw-alias-brand-primary, #2563eb)' : 'var(--dsw-alias-label-primary, #111827)',
+        cursor: 'pointer',
+      };
+    }
+
+    function secondaryButtonStyle() {
+      return {
+        height: 34, padding: '0 14px', borderRadius: 8,
+        border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
+        background: 'transparent', color: 'var(--dsw-alias-label-primary, #111827)',
+        cursor: 'pointer', fontSize: 13, fontWeight: 500, font: 'inherit',
+      };
+    }
+
+    function primaryButtonStyle(disabled) {
+      return {
+        height: 34, padding: '0 18px', borderRadius: 8, border: 'none',
+        background: disabled ? 'rgba(37,99,235,.45)' : 'var(--dsw-alias-brand-primary, #2563eb)',
+        color: '#ffffff', cursor: disabled ? 'default' : 'pointer',
+        fontSize: 13, fontWeight: 600, font: 'inherit',
+      };
+    }
+
+    const DIALOG_CSS = [
+      '.dsh-image-editor::backdrop{background:rgba(15,23,42,.62);backdrop-filter:blur(2px)}',
+      '.dsh-image-editor{font-family:inherit}',
+      '.dsh-image-editor input[type="range"]{accent-color:#2563eb}',
+      '.dsh-image-editor .dsh-ie-btn:hover:not(:disabled){filter:brightness(.96)}',
+      '.dsh-image-editor .dsh-ie-icon:hover:not(:disabled){background:var(--dsw-alias-bg-hover, rgba(0,0,0,.05))}',
+    ].join('');
+
+    // ------------------------------------------------------------------
+    // Editor dialog.
+    // ------------------------------------------------------------------
+    function EditorDialog(props) {
+      const target = props.target;
+      const sessionId = props.sessionId;
+      const ordinary = props.ordinary;
+      const inputActions = props.inputActions;
+      const conversationOf = props.conversationOf;
+      const t = props.t;
+      const onDone = props.onDone;
+
+      const [loading, setLoading] = React.useState(true);
+      const [loadError, setLoadError] = React.useState(null);
+      const [tool, setTool] = React.useState('pen');
+      const [color, setColor] = React.useState(COLORS[0]);
+      const [width, setWidth] = React.useState(4);
+      const [undoDepth, setUndoDepth] = React.useState(0);
+      const [redoDepth, setRedoDepth] = React.useState(0);
+      const [saving, setSaving] = React.useState(false);
+      const [saveError, setSaveError] = React.useState(null);
+      const [textDraft, setTextDraft] = React.useState(null);
+
+      const dialogRef = React.useRef(null);
+      const canvasRef = React.useRef(null);
+      const baseRef = React.useRef(null);
+      const historyRef = React.useRef({ undo: [], redo: [] });
+      const drawingRef = React.useRef(null);
+      const textDraftRef = React.useRef(null);
+      const restoreRef = React.useRef(0);
+      const doneRef = React.useRef(onDone);
+      doneRef.current = onDone;
+
+      // Show the dialog as a native modal (top layer, focus trap, Escape).
+      React.useEffect(function () {
+        const dialog = dialogRef.current;
+        if (!dialog) return undefined;
+        function onCancelEvent(e) {
+          e.preventDefault();
+          doneRef.current();
+        }
+        dialog.addEventListener('cancel', onCancelEvent);
+        if (!dialog.open) {
+          if (typeof dialog.showModal === 'function') dialog.showModal();
+          else dialog.setAttribute('open', '');
+        }
+        return function () {
+          dialog.removeEventListener('cancel', onCancelEvent);
+          try { if (dialog.open) dialog.close(); } catch (e) { /* already closed */ }
+        };
+      }, []);
+
+      // Load the source image from the captured menu target URL.
+      React.useEffect(function () {
+        let alive = true;
+        setLoading(true);
+        setLoadError(null);
+        (async function () {
+          if (!target || !target.url) throw new Error('missing image url');
+          let img;
+          let objectUrl = null;
+          try {
+            const res = await fetch(target.url, { credentials: 'include' });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const blob = await res.blob();
+            objectUrl = URL.createObjectURL(blob);
+            img = await loadImage(objectUrl);
+          } catch (fetchError) {
+            img = await loadImage(target.url);
+          } finally {
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+          }
+          if (!alive) return;
+          const canvas = canvasRef.current;
+          if (!canvas) return;
+          const nw = img.naturalWidth || img.width;
+          const nh = img.naturalHeight || img.height;
+          if (!nw || !nh) throw new Error('empty image');
+          const scale = Math.min(1, MAX_EDGE / Math.max(nw, nh));
+          canvas.width = Math.max(1, Math.round(nw * scale));
+          canvas.height = Math.max(1, Math.round(nh * scale));
+          const ctx = canvas.getContext('2d');
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          historyRef.current = { undo: [], redo: [] };
+          setUndoDepth(0);
+          setRedoDepth(0);
+          setLoading(false);
+        })().catch(function (error) {
+          if (alive) {
+            setLoadError(String(error && error.message ? error.message : error));
+            setLoading(false);
+          }
+        });
+        return function () { alive = false; };
+      }, [target && target.url]);
+
+      function pushHistory(url) {
+        if (!url) return;
+        const hist = historyRef.current;
+        hist.undo.push(url);
+        if (hist.undo.length > HISTORY_LIMIT) hist.undo.shift();
+        hist.redo = [];
+        setUndoDepth(hist.undo.length);
+        setRedoDepth(0);
+      }
+
+      function restoreSnapshot(url) {
+        const token = ++restoreRef.current;
+        const img = new Image();
+        img.onload = function () {
+          if (token !== restoreRef.current) return;
+          const canvas = canvasRef.current;
+          if (!canvas) return;
+          canvas.width = img.naturalWidth || img.width;
+          canvas.height = img.naturalHeight || img.height;
+          const ctx = canvas.getContext('2d');
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0);
+        };
+        img.src = url;
+      }
+
+      function undo() {
+        if (loading || loadError) return;
+        const hist = historyRef.current;
+        const canvas = canvasRef.current;
+        if (!canvas || hist.undo.length === 0) return;
+        const prev = hist.undo.pop();
+        const current = snapshot(canvas);
+        if (current) hist.redo.push(current);
+        if (hist.redo.length > HISTORY_LIMIT) hist.redo.shift();
+        restoreSnapshot(prev);
+        setUndoDepth(hist.undo.length);
+        setRedoDepth(hist.redo.length);
+      }
+
+      function redo() {
+        if (loading || loadError) return;
+        const hist = historyRef.current;
+        const canvas = canvasRef.current;
+        if (!canvas || hist.redo.length === 0) return;
+        const next = hist.redo.pop();
+        const current = snapshot(canvas);
+        if (current) hist.undo.push(current);
+        if (hist.undo.length > HISTORY_LIMIT) hist.undo.shift();
+        restoreSnapshot(next);
+        setUndoDepth(hist.undo.length);
+        setRedoDepth(hist.redo.length);
+      }
+
+      const actionsRef = React.useRef({ undo: undo, redo: redo });
+      actionsRef.current = { undo: undo, redo: redo };
+
+      React.useEffect(function () {
+        function onKeyDown(e) {
+          if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+          const k = (e.key || '').toLowerCase();
+          if (k !== 'z' && k !== 'y') return;
+          const el = document.activeElement;
+          if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+          e.preventDefault();
+          if (k === 'y' || e.shiftKey) actionsRef.current.redo();
+          else actionsRef.current.undo();
+        }
+        window.addEventListener('keydown', onKeyDown);
+        return function () { window.removeEventListener('keydown', onKeyDown); };
+      }, []);
+
+      function cancelDrawing() {
+        const d = drawingRef.current;
+        drawingRef.current = null;
+        if (!d) return;
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const base = baseRef.current;
+          if (base) {
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(base, 0, 0);
+          }
+        }
+        if (d.pushed) {
+          const hist = historyRef.current;
+          hist.undo.pop();
+          setUndoDepth(hist.undo.length);
+        }
+      }
+
+      function onPointerDown(e) {
+        if (e.button !== 0 || loading || loadError || saving) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const pt = pointOf(e, canvas);
+        if (tool === 'text') {
+          const rect = canvas.getBoundingClientRect();
+          const draft = {
+            x: pt.x,
+            y: pt.y,
+            fx: clamp((e.clientX - rect.left) / rect.width, 0, 1),
+            fy: clamp((e.clientY - rect.top) / rect.height, 0, 1),
+            value: '',
+            color: color,
+            fontSize: Math.max(14, Math.min(96, 12 + width * 3)),
+          };
+          textDraftRef.current = draft;
+          setTextDraft(draft);
+          return;
+        }
+        const base = baseRef.current || (baseRef.current = document.createElement('canvas'));
+        base.width = canvas.width;
+        base.height = canvas.height;
+        base.getContext('2d').drawImage(canvas, 0, 0);
+        const url = snapshot(canvas);
+        if (url) pushHistory(url);
+        drawingRef.current = { tool: tool, start: pt, last: pt, pushed: !!url };
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (e2) { /* unsupported */ }
+        if (tool === 'pen') {
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, Math.max(0.5, width / 2), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      function onPointerMove(e) {
+        const d = drawingRef.current;
+        if (!d) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const pt = pointOf(e, canvas);
+        const ctx = canvas.getContext('2d');
+        if (d.tool === 'pen') {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = width;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(d.last.x, d.last.y);
+          ctx.lineTo(pt.x, pt.y);
+          ctx.stroke();
+          d.last = pt;
+          return;
+        }
+        const base = baseRef.current;
+        if (!base) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(base, 0, 0);
+        if (d.tool === 'crop') {
+          const r = normRect(d.start, pt);
+          ctx.save();
+          ctx.fillStyle = 'rgba(37, 99, 235, 0.16)';
+          ctx.fillRect(r.x, r.y, r.w, r.h);
+          ctx.strokeStyle = '#3b82f6';
+          ctx.lineWidth = Math.max(1.5, canvas.width / 600);
+          ctx.setLineDash([8, 5]);
+          ctx.strokeRect(r.x, r.y, r.w, r.h);
+          ctx.restore();
+          return;
+        }
+        drawShape(ctx, d.tool, d.start, pt, color, width);
+        d.last = pt;
+      }
+
+      function onPointerUp(e) {
+        const d = drawingRef.current;
+        if (!d) return;
+        const canvas = canvasRef.current;
+        if (!canvas) { drawingRef.current = null; return; }
+        const pt = pointOf(e, canvas);
+        try {
+          if (e.currentTarget.hasPointerCapture && e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch (e2) { /* unsupported */ }
+        if (d.tool === 'crop') {
+          drawingRef.current = null;
+          const r = normRect(d.start, pt);
+          if (r.w < 8 || r.h < 8) {
+            const base = baseRef.current;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (base) ctx.drawImage(base, 0, 0);
+            if (d.pushed) {
+              const hist = historyRef.current;
+              hist.undo.pop();
+              setUndoDepth(hist.undo.length);
+            }
+            return;
+          }
+          const base = baseRef.current;
+          const out = document.createElement('canvas');
+          out.width = Math.max(1, Math.round(r.w));
+          out.height = Math.max(1, Math.round(r.h));
+          out.getContext('2d').drawImage(
+            base,
+            Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h),
+            0, 0, out.width, out.height,
+          );
+          canvas.width = out.width;
+          canvas.height = out.height;
+          const ctx = canvas.getContext('2d');
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(out, 0, 0);
+          return;
+        }
+        drawingRef.current = null;
+        if (d.tool === 'line' || d.tool === 'arrow' || d.tool === 'rect' || d.tool === 'ellipse') {
+          const base = baseRef.current;
+          if (base) {
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(base, 0, 0);
+            drawShape(ctx, d.tool, d.start, pt, color, width);
+          }
+        }
+      }
+
+      function onPointerCancel() {
+        cancelDrawing();
+      }
+
+      function commitText() {
+        const draft = textDraftRef.current;
+        if (!draft) return;
+        textDraftRef.current = null;
+        setTextDraft(null);
+        const value = draft.value.trim();
+        if (!value) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        const url = snapshot(canvas);
+        if (url) pushHistory(url);
+        ctx.save();
+        ctx.fillStyle = draft.color;
+        ctx.font = '600 ' + draft.fontSize + 'px system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+        ctx.textBaseline = 'top';
+        ctx.fillText(value, draft.x, draft.y);
+        ctx.restore();
+      }
+
+      async function finish() {
+        if (loading || loadError || saving) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        setSaving(true);
+        setSaveError(null);
+        let blob;
+        try {
+          blob = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/png'); });
+        } catch (e) {
+          blob = null;
+        }
+        if (!blob) {
+          setSaving(false);
+          setSaveError(t('exportFailed'));
+          return;
+        }
+        const rawName = (target && target.name ? target.name : 'image').replace(/\.[^.]+$/, '');
+        const baseName = rawName.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || 'image';
+        let file;
+        try {
+          file = new File([blob], baseName + '-edited.png', { type: 'image/png' });
+        } catch (e) {
+          file = new File([blob], baseName + '-edited.png', { type: 'image/png' });
+        }
+        const conversation = conversationOf();
+        if (!conversation || typeof conversation.createDrafts !== 'function' || !inputActions || typeof inputActions.addAttachments !== 'function') {
+          setSaving(false);
+          setSaveError(t('unavailable'));
+          return;
+        }
+        let drafts = [];
+        try {
+          drafts = conversation.createDrafts(sessionId, [file], ordinary === true) || [];
+          if (drafts.length === 0) throw new Error(t('unavailable'));
+          const ok = inputActions.addAttachments(drafts.map(function (d) { return d.id; }));
+          if (ok === false) throw new Error(t('busy'));
+          setSaving(false);
+          onDone();
+        } catch (error) {
+          try {
+            if (drafts.length && typeof conversation.releaseDraftAttachments === 'function') {
+              conversation.releaseDraftAttachments(drafts);
+            }
+          } catch (e2) { /* ignore */ }
+          setSaving(false);
+          setSaveError(String(error && error.message ? error.message : error));
+        }
+      }
+
+      const toolButtons = TOOLS.map(function (item) {
+        const active = tool === item.id;
+        return h('button', {
+          key: item.id,
+          type: 'button',
+          className: 'dsh-ie-icon',
+          title: t(item.key),
+          'aria-label': t(item.key),
+          'aria-pressed': active,
+          onClick: function () {
+            setTool(item.id);
+            if (item.id !== 'text' && textDraftRef.current) {
+              textDraftRef.current = null;
+              setTextDraft(null);
+            }
+          },
+          style: iconButtonStyle(active),
+        }, svgIcon(item.d));
+      });
+
+      const colorButtons = COLORS.map(function (c) {
+        const active = color === c;
+        return h('button', {
+          key: c,
+          type: 'button',
+          title: c,
+          'aria-label': t('color.label') + ' ' + c,
+          'aria-pressed': active,
+          onClick: function () { setColor(c); },
+          style: {
+            width: 22, height: 22, padding: 0, borderRadius: '50%', cursor: 'pointer',
+            background: c,
+            border: '1px solid rgba(0,0,0,.15)',
+            outline: active ? '2px solid var(--dsw-alias-brand-primary, #2563eb)' : 'none',
+            outlineOffset: 1,
+          },
+        });
+      });
+
+      const divider = h('span', {
+        'aria-hidden': true,
+        style: { width: 1, height: 20, background: 'var(--dsw-alias-border-l2, #e5e7eb)', margin: '0 4px' },
+      });
+
+      const busy = loading || !!loadError || saving;
+
+      return h('dialog', {
+        ref: dialogRef,
+        className: 'dsh-image-editor',
+        'aria-label': t('title'),
+        style: {
+          margin: 'auto', padding: 0,
+          border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+          borderRadius: 14, width: 'min(1100px, 94vw)', maxHeight: '94vh',
+          background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+          color: 'var(--dsw-alias-label-primary, #111827)',
+          boxShadow: '0 24px 72px rgba(0,0,0,.32)', overflow: 'hidden',
+        },
+      },
+        h('style', null, DIALOG_CSS),
+        // Header
+        h('div', {
+          style: {
+            display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px',
+            borderBottom: '1px solid var(--dsw-alias-border-l1, #eceef2)',
+          },
+        },
+          h('div', { style: { fontWeight: 600, fontSize: 15, whiteSpace: 'nowrap' } }, t('title')),
+          h('div', {
+            style: {
+              flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap', fontSize: 12,
+              color: 'var(--dsw-alias-label-tertiary, #6b7280)',
+            },
+          }, target && target.name ? target.name : ''),
+          h('button', {
+            type: 'button', className: 'dsh-ie-icon',
+            title: t('action.close'), 'aria-label': t('action.close'),
+            onClick: onDone, style: iconButtonStyle(false),
+          }, svgIcon('M6 6l12 12M18 6L6 18')),
+        ),
+        // Toolbar
+        h('div', {
+          style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '10px 16px 0' },
+        },
+          toolButtons,
+          divider,
+          colorButtons,
+          divider,
+          h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary, #4b5563)' } }, t('width.label')),
+          h('input', {
+            type: 'range', min: 1, max: 24, step: 1, value: width,
+            'aria-label': t('width.label'),
+            onChange: function (e) { setWidth(Number(e.target.value) || 1); },
+            style: { width: 92, margin: 0 },
+          }),
+          h('span', { style: { fontSize: 12, minWidth: 28 } }, width + 'px'),
+          divider,
+          h('button', {
+            type: 'button', className: 'dsh-ie-icon',
+            title: t('action.undo'), 'aria-label': t('action.undo'),
+            disabled: loading || undoDepth === 0, onClick: undo,
+            style: iconButtonStyle(false),
+          }, svgIcon('M9 14L4 9l5-5 M4 9h10a6 6 0 0 1 0 12h-3')),
+          h('button', {
+            type: 'button', className: 'dsh-ie-icon',
+            title: t('action.redo'), 'aria-label': t('action.redo'),
+            disabled: loading || redoDepth === 0, onClick: redo,
+            style: iconButtonStyle(false),
+          }, svgIcon('M15 14l5-5-5-5 M20 9H10a6 6 0 0 0 0 12h3')),
+        ),
+        // Canvas
+        h('div', {
+          style: { padding: '10px 16px 0', overflow: 'auto', maxHeight: '62vh' },
+        },
+          h('div', {
+            style: {
+              position: 'relative', display: 'flex', justifyContent: 'center', alignItems: 'center',
+              background: 'var(--dsw-alias-bg-sunken, #f3f4f6)', borderRadius: 10,
+              padding: 10, minHeight: 180,
+            },
+          },
+            h('div', {
+              style: { position: 'relative', display: 'inline-block', lineHeight: 0, maxWidth: '100%' },
+            },
+              h('canvas', {
+                ref: canvasRef,
+                'aria-label': t('preview.alt'),
+                onPointerDown: onPointerDown,
+                onPointerMove: onPointerMove,
+                onPointerUp: onPointerUp,
+                onPointerCancel: onPointerCancel,
+                style: {
+                  display: loading || loadError ? 'none' : 'block',
+                  maxWidth: '100%', maxHeight: '54vh', width: 'auto', height: 'auto',
+                  cursor: tool === 'text' ? 'text' : 'crosshair',
+                  borderRadius: 6, boxShadow: '0 1px 6px rgba(0,0,0,.15)',
+                  touchAction: 'none', background: '#ffffff',
+                },
+              }),
+              textDraft ? h('input', {
+                autoFocus: true,
+                value: textDraft.value,
+                placeholder: t('text.placeholder'),
+                'aria-label': t('text.placeholder'),
+                onChange: function (e) {
+                  const next = Object.assign({}, textDraftRef.current, { value: e.target.value });
+                  textDraftRef.current = next;
+                  setTextDraft(next);
+                },
+                onKeyDown: function (e) {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitText();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    textDraftRef.current = null;
+                    setTextDraft(null);
+                  }
+                },
+                onBlur: function () { commitText(); },
+                style: {
+                  position: 'absolute',
+                  left: (textDraft.fx * 100) + '%',
+                  top: (textDraft.fy * 100) + '%',
+                  transform: 'translateY(2px)',
+                  minWidth: 130, maxWidth: '90%', padding: '1px 6px',
+                  fontSize: textDraft.fontSize, lineHeight: 1.25, fontFamily: 'inherit',
+                  color: textDraft.color, background: 'rgba(255,255,255,.94)',
+                  border: '1px dashed ' + textDraft.color, borderRadius: 4, outline: 'none', zIndex: 2,
+                  boxSizing: 'border-box',
+                },
+              }) : null,
+            ),
+            loading ? h('div', {
+              style: {
+                position: 'absolute', inset: 0, display: 'flex', alignItems: 'center',
+                justifyContent: 'center', fontSize: 13,
+                color: 'var(--dsw-alias-label-secondary, #4b5563)',
+              },
+            }, t('loading')) : null,
+            loadError ? h('div', {
+              role: 'alert',
+              style: {
+                position: 'absolute', inset: 0, display: 'flex', alignItems: 'center',
+                justifyContent: 'center', padding: 16, textAlign: 'center', fontSize: 13,
+                color: 'var(--dsw-alias-danger, #dc2626)',
+              },
+            }, t('loadFailed', { message: loadError })) : null,
+          ),
+        ),
+        // Footer
+        h('div', {
+          style: { display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px 14px' },
+        },
+          h('div', {
+            style: {
+              flex: 1, minWidth: 0, fontSize: 12,
+              color: saveError ? 'var(--dsw-alias-danger, #dc2626)' : 'var(--dsw-alias-label-tertiary, #6b7280)',
+            },
+          }, saveError || t('hint')),
+          h('button', {
+            type: 'button', className: 'dsh-ie-btn',
+            onClick: onDone, style: secondaryButtonStyle(),
+          }, t('action.cancel')),
+          h('button', {
+            type: 'button', className: 'dsh-ie-btn',
+            disabled: busy, onClick: finish, style: primaryButtonStyle(busy),
+          }, saving ? t('saving') : t('action.done')),
+        ),
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // Slot host: mounts inside the Session's composer dock, invisible until
+    // an image menu opens the editor. Lives in session scope so it has the
+    // Session id, session snapshot hooks and the composer's InputActions.
+    // ------------------------------------------------------------------
+    function ImageEditorDock(props) {
+      const sessionId = props.sessionId;
+      const useSession = props.useSession;
+      const inputActions = props.inputActions;
+      const conversationOf = props.conversationOf;
+      const t = props.t;
+      const [, force] = React.useState(0);
+      React.useEffect(function () {
+        return subscribeEditor(function () { force(function (n) { return n + 1; }); });
+      }, []);
+      const ordinaryFlag = useSession(function (snapshot) {
+        return snapshot ? snapshot.subagent === null : true;
+      });
+      const ordinary = ordinaryFlag !== false;
+      const target = editor.target;
+      if (target === null) return null;
+      return h(EditorDialog, {
+        key: editor.seq,
+        target: target,
+        sessionId: sessionId,
+        ordinary: ordinary,
+        inputActions: inputActions,
+        conversationOf: conversationOf,
+        t: t,
+        onDone: closeEditor,
+      });
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply: function (ctx) {
+        const t = ctx.locale.bind(NS);
+        ctx.effect(function () { return ctx.locale.register(NS, { zh: zh, en: en }); }, 'dsh-image-editor: dictionaries');
+
+        const conversationOf = function () { return ctx.get('conversation'); };
+        const Dock = function (props) {
+          return h(ImageEditorDock, Object.assign({}, props, { conversationOf: conversationOf }));
+        };
+        ctx.slots.inject('conversation.input.dock', function () {
+          return ctx.slots.register({
+            name: 'conversation.input.dock',
+            id: 'dsh-image-editor',
+            order: 80,
+            locale: NS,
+          }, Dock);
+        });
+
+        ctx.inject(['contextMenus'], function (scope) {
+          scope.effect(function () {
+            return scope.contextMenus.register({
+              id: 'dsh-image-editor.image-menu',
+              target: 'image',
+              order: 10,
+              resolve: function (target) {
+                return [{
+                  id: 'edit-image',
+                  label: t('menu.edit'),
+                  failureLabel: t('unavailable'),
+                  run: function () {
+                    openEditor({ url: target.url, name: target.name, mediaType: target.mediaType });
+                  },
+                }];
+              },
+            });
+          }, 'dsh-image-editor: image context menu');
+        });
+      },
+    };
+  },
+});

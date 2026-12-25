@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Image Editor",
+    "description": "Right-click an image in a conversation to draw, annotate or crop it, then stage the edited result as a pending attachment in the message composer.",
+    "detail": "docs/DETAIL.md"
+  }
+}
