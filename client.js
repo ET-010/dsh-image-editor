@@ -7,6 +7,9 @@ window.__ModuleLoader__.load({
     const NS = 'dsh-image-editor';
     const MAX_EDGE = 2560;
     const HISTORY_LIMIT = 12;
+    const MIN_ZOOM = 0.25;
+    const MAX_ZOOM = 8;
+    const ZOOM_STEP = 1.25;
     const EMPTY_LIST = [];
     function selectAttachmentIds(state) {
       return state && state.attachmentIds ? state.attachmentIds : EMPTY_LIST;
@@ -41,10 +44,12 @@ window.__ModuleLoader__.load({
       'action.done': '完成',
       'action.close': '关闭',
       'action.closeLabel': '关闭图片编辑',
+      'action.zoomOut': '缩小',
+      'action.zoomIn': '放大',
       'color.label': '颜色',
       'width.label': '线宽',
       'text.placeholder': '输入文字，回车确认',
-      'hint': '拖动绘制；文字工具点击画布后输入；序号工具点击图片依次放置 1、2、3…；Ctrl+Z 撤销，Ctrl+Y 重做',
+      'hint': '拖动绘制；文字工具点击画布后输入；序号工具点击图片依次放置 1、2、3…；Ctrl+滚轮缩放；Ctrl+Z 撤销，Ctrl+Y 重做',
       'loading': '正在加载图片…',
       'loadFailed': '图片加载失败：{message}',
       'exportFailed': '导出图片失败',
@@ -72,10 +77,12 @@ window.__ModuleLoader__.load({
       'action.done': 'Done',
       'action.close': 'Close',
       'action.closeLabel': 'Close image editor',
+      'action.zoomOut': 'Zoom out',
+      'action.zoomIn': 'Zoom in',
       'color.label': 'Color',
       'width.label': 'Stroke width',
       'text.placeholder': 'Type text, press Enter',
-      'hint': 'Drag to draw; with Text, click the canvas then type; with Number, click the image to drop 1, 2, 3…; Ctrl+Z undo, Ctrl+Y redo',
+      'hint': 'Drag to draw; with Text, click the canvas then type; with Number, click the image to drop 1, 2, 3…; Ctrl+wheel zoom; Ctrl+Z undo, Ctrl+Y redo',
       'loading': 'Loading image…',
       'loadFailed': 'Failed to load image: {message}',
       'exportFailed': 'Failed to export image',
@@ -381,6 +388,9 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = React.useState(false);
       const [saveError, setSaveError] = React.useState(null);
       const [textDraft, setTextDraft] = React.useState(null);
+      const [zoom, setZoom] = React.useState(1);
+      const [fit, setFit] = React.useState(1);
+      const [natural, setNatural] = React.useState({ w: 0, h: 0 });
 
       const dialogRef = React.useRef(null);
       const canvasRef = React.useRef(null);
@@ -391,8 +401,14 @@ window.__ModuleLoader__.load({
       const textDraftRef = React.useRef(null);
       const textInputRef = React.useRef(null);
       const restoreRef = React.useRef(0);
+      const stageRef = React.useRef(null);
+      const zoomRef = React.useRef(1);
+      const fitRef = React.useRef(1);
+      const zoomAnchorRef = React.useRef(null);
       const doneRef = React.useRef(onDone);
       doneRef.current = onDone;
+      zoomRef.current = zoom;
+      fitRef.current = fit;
 
       // Show the dialog as a native modal (top layer, focus trap, Escape).
       React.useEffect(function () {
@@ -413,11 +429,91 @@ window.__ModuleLoader__.load({
         };
       }, []);
 
+      // Fit scale (zoom = 1) of the canvas inside the stage. Computed in JS so
+      // the displayed size can be scaled independently of the window fit.
+      function computeFit() {
+        const canvas = canvasRef.current;
+        const stage = stageRef.current;
+        if (!canvas || !stage || !canvas.width || !canvas.height) return 1;
+        const availW = Math.max(80, stage.clientWidth - 32);
+        const availH = Math.max(80, Math.round(window.innerHeight * 0.54));
+        return Math.max(0.02, Math.min(1, availW / canvas.width, availH / canvas.height));
+      }
+
+      // Zoom around a point (client coords) — or the visible middle of the
+      // stage when no point is given — keeping that image point fixed.
+      function applyZoom(next, clientX, clientY) {
+        const stage = stageRef.current;
+        const canvas = canvasRef.current;
+        if (!stage || !canvas || !canvas.width || !canvas.height) return;
+        const z = clamp(Math.round(next * 1000) / 1000, MIN_ZOOM, MAX_ZOOM);
+        if (z === zoomRef.current) return;
+        const rect = canvas.getBoundingClientRect();
+        const srect = stage.getBoundingClientRect();
+        const centerX = srect.left + stage.clientLeft + stage.clientWidth / 2;
+        const centerY = srect.top + stage.clientTop + stage.clientHeight / 2;
+        let px = typeof clientX === 'number' ? clientX : centerX;
+        let py = typeof clientY === 'number' ? clientY : centerY;
+        if (px < rect.left || px > rect.right || py < rect.top || py > rect.bottom) {
+          px = centerX;
+          py = centerY;
+        }
+        const fx = rect.width > 0 ? clamp((px - rect.left) / rect.width, 0, 1) : 0.5;
+        const fy = rect.height > 0 ? clamp((py - rect.top) / rect.height, 0, 1) : 0.5;
+        zoomAnchorRef.current = { fx: fx, fy: fy, px: px, py: py };
+        zoomRef.current = z;
+        setZoom(z);
+      }
+
+      // After the new size is rendered, scroll the stage so the anchored image
+      // point stays under the same spot of the viewport.
+      React.useEffect(function () {
+        const anchor = zoomAnchorRef.current;
+        zoomAnchorRef.current = null;
+        const stage = stageRef.current;
+        const canvas = canvasRef.current;
+        if (!anchor || !stage || !canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        const dx = rect.left + rect.width * anchor.fx - anchor.px;
+        const dy = rect.top + rect.height * anchor.fy - anchor.py;
+        stage.scrollLeft = stage.scrollLeft + dx;
+        stage.scrollTop = stage.scrollTop + dy;
+      }, [zoom, fit, natural.w, natural.h]);
+
+      // Ctrl + wheel (and trackpad pinch, which arrives as ctrl+wheel) zooms
+      // instead of letting the browser zoom the whole page.
+      React.useEffect(function () {
+        const dialog = dialogRef.current;
+        if (!dialog) return undefined;
+        function onWheel(e) {
+          if (!e.ctrlKey && !e.metaKey) return;
+          e.preventDefault();
+          const factor = Math.exp(-e.deltaY * 0.0015);
+          applyZoom(zoomRef.current * factor, e.clientX, e.clientY);
+        }
+        dialog.addEventListener('wheel', onWheel, { passive: false });
+        return function () { dialog.removeEventListener('wheel', onWheel); };
+      }, []);
+
+      // Keep the fit scale in sync with the window size.
+      React.useEffect(function () {
+        function onResize() {
+          const next = computeFit();
+          if (Math.abs(next - fitRef.current) > 0.0005) setFit(next);
+        }
+        window.addEventListener('resize', onResize);
+        return function () { window.removeEventListener('resize', onResize); };
+      }, []);
+
       // Load the source image from the captured menu target URL.
       React.useEffect(function () {
         let alive = true;
         setLoading(true);
         setLoadError(null);
+        setZoom(1);
+        zoomRef.current = 1;
+        zoomAnchorRef.current = null;
+        setNatural({ w: 0, h: 0 });
         (async function () {
           if (!target || !target.url) throw new Error('missing image url');
           let img;
@@ -449,6 +545,10 @@ window.__ModuleLoader__.load({
           numberSeqRef.current = 1;
           setUndoDepth(0);
           setRedoDepth(0);
+          setNatural({ w: canvas.width, h: canvas.height });
+          const nextFit = computeFit();
+          fitRef.current = nextFit;
+          setFit(nextFit);
           setLoading(false);
         })().catch(function (error) {
           if (alive) {
@@ -483,6 +583,8 @@ window.__ModuleLoader__.load({
           const ctx = canvas.getContext('2d');
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0);
+          setNatural({ w: canvas.width, h: canvas.height });
+          setFit(computeFit());
         };
         img.src = url;
       }
@@ -708,6 +810,8 @@ window.__ModuleLoader__.load({
           const ctx = canvas.getContext('2d');
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(out, 0, 0);
+          setNatural({ w: canvas.width, h: canvas.height });
+          setFit(computeFit());
           return;
         }
         drawingRef.current = null;
@@ -939,18 +1043,40 @@ window.__ModuleLoader__.load({
             disabled: loading || redoDepth === 0, onClick: redo,
             style: iconButtonStyle(false),
           }, svgIcon('M15 14l5-5-5-5 M20 9H10a6 6 0 0 0 0 12h3')),
+          divider,
+          h('button', {
+            type: 'button', className: 'dsh-ie-icon',
+            title: t('action.zoomOut'), 'aria-label': t('action.zoomOut'),
+            disabled: busy || zoom <= MIN_ZOOM + 0.0005,
+            onClick: function () { applyZoom(zoomRef.current / ZOOM_STEP); },
+            style: iconButtonStyle(false),
+          }, svgIcon('M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14 M15.8 15.8L21 21 M8 11h6')),
+          h('span', {
+            style: {
+              fontSize: 12, minWidth: 38, textAlign: 'center', whiteSpace: 'nowrap',
+              color: 'var(--dsw-alias-label-secondary, #4b5563)',
+            },
+          }, Math.round(zoom * 100) + '%'),
+          h('button', {
+            type: 'button', className: 'dsh-ie-icon',
+            title: t('action.zoomIn'), 'aria-label': t('action.zoomIn'),
+            disabled: busy || zoom >= MAX_ZOOM - 0.0005,
+            onClick: function () { applyZoom(zoomRef.current * ZOOM_STEP); },
+            style: iconButtonStyle(false),
+          }, svgIcon('M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14 M15.8 15.8L21 21 M8 11h6 M11 8v6')),
         ),
         // Canvas: the picture area hugs the image itself — no padded stage
         // around it, so no empty bands show up on either side.
         h('div', {
+          ref: stageRef,
           style: {
             padding: '10px 16px 0', overflow: 'auto', maxHeight: '62vh',
-            display: 'flex', justifyContent: 'center',
+            position: 'relative', display: 'block', textAlign: 'center', lineHeight: 0,
           },
         },
             h('div', {
               style: {
-                position: 'relative', display: 'inline-block', lineHeight: 0, maxWidth: '100%',
+                position: 'relative', display: 'inline-block', lineHeight: 0, verticalAlign: 'top',
                 minWidth: loading || loadError ? 220 : undefined,
                 minHeight: loading || loadError ? 130 : undefined,
               },
@@ -964,7 +1090,9 @@ window.__ModuleLoader__.load({
                 onPointerCancel: onPointerCancel,
                 style: {
                   display: loading || loadError ? 'none' : 'block',
-                  maxWidth: '100%', maxHeight: '54vh', width: 'auto', height: 'auto',
+                  width: natural.w > 0 ? (natural.w * fit * zoom) + 'px' : 'auto',
+                  height: natural.h > 0 ? (natural.h * fit * zoom) + 'px' : 'auto',
+                  maxWidth: 'none', maxHeight: 'none',
                   cursor: tool === 'text' ? 'text' : 'crosshair',
                   borderRadius: 6, boxShadow: '0 1px 6px rgba(0,0,0,.15)',
                   touchAction: 'none', background: '#ffffff',
