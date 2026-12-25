@@ -24,10 +24,12 @@
 plugin_manager install_bundle { "target": "<本仓库绝对路径>" }
 ```
 
-从 GitHub 安装（把 `<owner>` 换成仓库所属账号）：
+仓库地址：<https://github.com/ET-010/dsh-image-editor>
+
+从 GitHub 安装：
 
 ```
-plugin_manager install_bundle { "target": "github:<owner>/dsh-image-editor" }
+plugin_manager install_bundle { "target": "github:ET-010/dsh-image-editor" }
 ```
 
 需要 DeepSeek Harness Web / Desktop（`dsh.client.platform: "web"`）。安装后即时生效，无需重启；如果客户端缓存了旧文件，刷新页面即可。
