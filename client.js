@@ -240,11 +240,11 @@ window.__ModuleLoader__.load({
 
     const TEXT_FAMILY = 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
 
-    // Draw text so its *ink* starts exactly at (x, y) — the point the user
-    // clicked. Canvas' own "top" baseline sits a few pixels below the anchor
-    // (font ascent box vs. real glyphs), which is what made the text look
-    // shifted down; measuring the real glyph bounds puts the visible ink on
-    // the click point instead.
+    // Draw text so that (x, y) is the text cursor position: the left edge of
+    // the ink horizontally and the vertical center of the ink vertically.
+    // That is where the mouse I-beam hotspot sits when the user clicks, so the
+    // caret line (full glyph height, centered on the click) lines up with the
+    // text instead of the click sitting on the text's top-left corner.
     function drawText(ctx, value, x, y, color, fontSize) {
       const str = value || ' ';
       ctx.save();
@@ -257,9 +257,11 @@ window.__ModuleLoader__.load({
       const right = m.actualBoundingBoxRight != null ? m.actualBoundingBoxRight : Math.max(0, (m.width || 0) - left);
       const ascent = m.actualBoundingBoxAscent != null ? m.actualBoundingBoxAscent : fontSize * 0.8;
       const descent = m.actualBoundingBoxDescent || 0;
-      ctx.fillText(str, x + left, y + ascent);
+      const h = ascent + descent;
+      const top = y - h / 2;
+      ctx.fillText(str, x + left, top + ascent);
       ctx.restore();
-      return { x: x, y: y, w: left + right, h: ascent + descent };
+      return { x: x, y: top, w: left + right, h: h };
     }
 
     // Live preview while typing: the draft is painted on the canvas itself
@@ -1003,7 +1005,7 @@ window.__ModuleLoader__.load({
                   margin: 0, padding: 0, border: 0, outline: 'none', background: 'transparent',
                   color: 'transparent', caretColor: 'transparent', opacity: 0,
                   fontSize: textDraft.fontSize, fontFamily: 'inherit', lineHeight: 1,
-                  zIndex: 2, pointerEvents: 'none',
+                  zIndex: 2, pointerEvents: 'none', transform: 'translateY(-50%)',
                 },
               }) : null,
             ),
