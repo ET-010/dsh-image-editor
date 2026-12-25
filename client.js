@@ -238,6 +238,67 @@ window.__ModuleLoader__.load({
       ctx.restore();
     }
 
+    const TEXT_FAMILY = 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+
+    // Draw text so its *ink* starts exactly at (x, y) — the point the user
+    // clicked. Canvas' own "top" baseline sits a few pixels below the anchor
+    // (font ascent box vs. real glyphs), which is what made the text look
+    // shifted down; measuring the real glyph bounds puts the visible ink on
+    // the click point instead.
+    function drawText(ctx, value, x, y, color, fontSize) {
+      const str = value || ' ';
+      ctx.save();
+      ctx.font = '600 ' + fontSize + 'px ' + TEXT_FAMILY;
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = color;
+      const m = ctx.measureText(str);
+      const left = m.actualBoundingBoxLeft || 0;
+      const right = m.actualBoundingBoxRight != null ? m.actualBoundingBoxRight : Math.max(0, (m.width || 0) - left);
+      const ascent = m.actualBoundingBoxAscent != null ? m.actualBoundingBoxAscent : fontSize * 0.8;
+      const descent = m.actualBoundingBoxDescent || 0;
+      ctx.fillText(str, x + left, y + ascent);
+      ctx.restore();
+      return { x: x, y: y, w: left + right, h: ascent + descent };
+    }
+
+    // Live preview while typing: the draft is painted on the canvas itself
+    // (from the pre-text snapshot), so what is on screen is exactly what gets
+    // committed — nothing moves when Enter is pressed.
+    function drawTextPreview(ctx, draft) {
+      const canvas = ctx.canvas;
+      if (draft.baseCanvas) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(draft.baseCanvas, 0, 0);
+      }
+      const pad = Math.max(3, Math.round(draft.fontSize * 0.15));
+      let box;
+      if (draft.value) {
+        box = drawText(ctx, draft.value, draft.x, draft.y, draft.color, draft.fontSize);
+      } else {
+        // Nothing typed yet: show the placeholder at the click point, faded.
+        ctx.save();
+        ctx.globalAlpha = 0.45;
+        box = drawText(ctx, draft.placeholder || '…', draft.x, draft.y, draft.color, draft.fontSize);
+        ctx.restore();
+      }
+      const bw = Math.max(box.w, draft.fontSize * 0.45);
+      ctx.save();
+      ctx.strokeStyle = draft.color;
+      ctx.globalAlpha = 0.75;
+      ctx.lineWidth = Math.max(1, draft.fontSize * 0.045);
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(box.x - pad, box.y - pad, bw + pad * 2, box.h + pad * 2);
+      if (draft.value) {
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = draft.color;
+        const cw = Math.max(1.5, draft.fontSize * 0.06);
+        ctx.fillRect(box.x + box.w + 3, box.y, cw, box.h);
+      }
+      ctx.restore();
+    }
+
     function iconButtonStyle(active) {
       return {
         width: 34, height: 34, padding: 0, display: 'inline-grid', placeItems: 'center',
@@ -504,22 +565,35 @@ window.__ModuleLoader__.load({
         if (!canvas) return;
         const pt = pointOf(e, canvas);
         if (tool === 'text') {
-          // Keep focus on the input rendered below: without this the browser's
-          // default mousedown action blurs the auto-focused input at once and
-          // the empty draft is closed before anything can be typed.
+          // Keep focus on the capture input rendered below: without this the
+          // browser's default mousedown action blurs the auto-focused input at
+          // once and the empty draft is closed before anything can be typed.
           e.preventDefault();
+          // A draft still being typed is finalized first: the prevented
+          // mousedown means blur won't do it for us.
+          if (textDraftRef.current) commitText();
           const rect = canvas.getBoundingClientRect();
+          const baseCanvas = document.createElement('canvas');
+          baseCanvas.width = canvas.width;
+          baseCanvas.height = canvas.height;
+          baseCanvas.getContext('2d').drawImage(canvas, 0, 0);
           const draft = {
             x: pt.x,
             y: pt.y,
             fx: clamp((e.clientX - rect.left) / rect.width, 0, 1),
             fy: clamp((e.clientY - rect.top) / rect.height, 0, 1),
             value: '',
+            placeholder: t('text.placeholder'),
             color: color,
             fontSize: Math.max(14, Math.min(96, 12 + width * 3)),
+            baseCanvas: baseCanvas,
+            baseUrl: snapshot(canvas),
           };
           textDraftRef.current = draft;
           setTextDraft(draft);
+          // Show the placeholder right where the ink will start — the box and
+          // the committed text share the same anchor and metrics.
+          drawTextPreview(canvas.getContext('2d'), draft);
           return;
         }
         if (tool === 'number') {
@@ -650,28 +724,38 @@ window.__ModuleLoader__.load({
         cancelDrawing();
       }
 
+      function restoreBase(canvas, draft) {
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (draft && draft.baseCanvas) ctx.drawImage(draft.baseCanvas, 0, 0);
+      }
+
+      function cancelTextDraft() {
+        const draft = textDraftRef.current;
+        if (!draft) return;
+        textDraftRef.current = null;
+        setTextDraft(null);
+        const canvas = canvasRef.current;
+        if (canvas) restoreBase(canvas, draft);
+      }
+
       function commitText() {
         const draft = textDraftRef.current;
         if (!draft) return;
         textDraftRef.current = null;
         setTextDraft(null);
-        const value = draft.value.trim();
-        if (!value) return;
         const canvas = canvasRef.current;
         if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        const url = snapshot(canvas);
-        if (url) pushHistory(url);
-        ctx.save();
-        ctx.fillStyle = draft.color;
-        ctx.font = '600 ' + draft.fontSize + 'px system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
-        ctx.textBaseline = 'top';
-        ctx.fillText(value, draft.x, draft.y);
-        ctx.restore();
+        restoreBase(canvas, draft);
+        const value = draft.value.trim();
+        if (!value) return;
+        if (draft.baseUrl) pushHistory(draft.baseUrl);
+        drawText(canvas.getContext('2d'), value, draft.x, draft.y, draft.color, draft.fontSize);
       }
 
       async function finish() {
         if (loading || loadError || saving) return;
+        if (textDraftRef.current) commitText();
         const canvas = canvasRef.current;
         if (!canvas) return;
         setSaving(true);
@@ -741,10 +825,7 @@ window.__ModuleLoader__.load({
           'aria-pressed': active,
           onClick: function () {
             setTool(item.id);
-            if (item.id !== 'text' && textDraftRef.current) {
-              textDraftRef.current = null;
-              setTextDraft(null);
-            }
+            if (item.id !== 'text' && textDraftRef.current) commitText();
           },
           style: toolButtonStyle(active),
         }, svgIcon(item.d), h('span', {
@@ -891,22 +972,26 @@ window.__ModuleLoader__.load({
                 ref: textInputRef,
                 autoFocus: true,
                 value: textDraft.value,
-                placeholder: t('text.placeholder'),
                 'aria-label': t('text.placeholder'),
                 onChange: function (e) {
-                  const next = Object.assign({}, textDraftRef.current, { value: e.target.value });
+                  const draft = textDraftRef.current;
+                  if (!draft) return;
+                  const next = Object.assign({}, draft, { value: e.target.value });
                   textDraftRef.current = next;
                   setTextDraft(next);
+                  const canvas = canvasRef.current;
+                  if (canvas) drawTextPreview(canvas.getContext('2d'), next);
                 },
                 onKeyDown: function (e) {
+                  const ne = e.nativeEvent;
+                  if (ne && (ne.isComposing || ne.keyCode === 229)) return;
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     commitText();
                   } else if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
-                    textDraftRef.current = null;
-                    setTextDraft(null);
+                    cancelTextDraft();
                   }
                 },
                 onBlur: function () { commitText(); },
@@ -914,12 +999,11 @@ window.__ModuleLoader__.load({
                   position: 'absolute',
                   left: (textDraft.fx * 100) + '%',
                   top: (textDraft.fy * 100) + '%',
-                  transform: 'translateY(2px)',
-                  minWidth: 130, maxWidth: '90%', padding: '1px 6px',
-                  fontSize: textDraft.fontSize, lineHeight: 1.25, fontFamily: 'inherit',
-                  color: textDraft.color, background: 'rgba(255,255,255,.94)',
-                  border: '1px dashed ' + textDraft.color, borderRadius: 4, outline: 'none', zIndex: 2,
-                  boxSizing: 'border-box',
+                  width: 2, height: Math.max(16, Math.round(textDraft.fontSize * 1.2)),
+                  margin: 0, padding: 0, border: 0, outline: 'none', background: 'transparent',
+                  color: 'transparent', caretColor: 'transparent', opacity: 0,
+                  fontSize: textDraft.fontSize, fontFamily: 'inherit', lineHeight: 1,
+                  zIndex: 2, pointerEvents: 'none',
                 },
               }) : null,
             ),
