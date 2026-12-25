@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({
       'action.cancel': '取消',
       'action.done': '完成',
       'action.close': '关闭',
+      'action.closeLabel': '关闭图片编辑',
       'color.label': '颜色',
       'width.label': '线宽',
       'text.placeholder': '输入文字，回车确认',
@@ -67,6 +68,7 @@ window.__ModuleLoader__.load({
       'action.cancel': 'Cancel',
       'action.done': 'Done',
       'action.close': 'Close',
+      'action.closeLabel': 'Close image editor',
       'color.label': 'Color',
       'width.label': 'Stroke width',
       'text.placeholder': 'Type text, press Enter',
@@ -741,11 +743,25 @@ window.__ModuleLoader__.load({
               color: 'var(--dsw-alias-label-tertiary, #6b7280)',
             },
           }, target && target.name ? target.name : ''),
-          h('button', {
-            type: 'button', className: 'dsh-ie-icon',
-            title: t('action.close'), 'aria-label': t('action.close'),
-            onClick: onDone, style: iconButtonStyle(false),
-          }, svgIcon('M6 6l12 12M18 6L6 18')),
+          h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 } },
+            h('span', {
+              style: {
+                fontSize: 12, fontWeight: 500, whiteSpace: 'nowrap',
+                color: 'var(--dsw-alias-danger, #ef4444)',
+              },
+            }, t('action.closeLabel')),
+            h('button', {
+              type: 'button', className: 'dsh-ie-icon',
+              title: t('action.closeLabel'), 'aria-label': t('action.closeLabel'),
+              onClick: onDone,
+              style: Object.assign({}, iconButtonStyle(false), {
+                width: 30, height: 30,
+                border: '1.5px solid var(--dsw-alias-danger, #ef4444)',
+                borderRadius: '50%',
+                color: 'var(--dsw-alias-danger, #ef4444)',
+              }),
+            }, svgIcon('M6 6l12 12M18 6L6 18')),
+          ),
         ),
         // Toolbar
         h('div', {
