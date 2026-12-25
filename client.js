@@ -988,7 +988,7 @@ window.__ModuleLoader__.load({
                 node.setAttribute('aria-label', t('menu.edit') + (entry.name ? ': ' + entry.name : ''));
                 // Same look as the official remove (×) button beside it: a
                 // round label-primary chip with a dark glyph, no border.
-                node.style.cssText = 'position:absolute;box-sizing:border-box;width:18px;height:18px;padding:0;border:0;border-radius:50%;display:grid;place-items:center;cursor:pointer;pointer-events:auto;background:var(--dsw-alias-label-primary,#f9fafb);color:var(--dsw-alias-bg-layer-3,#353638);box-shadow:none;';
+                node.style.cssText = 'position:absolute;box-sizing:border-box;width:18px;height:18px;padding:0;border:0;border-radius:50%;display:grid;place-items:center;cursor:pointer;pointer-events:none;opacity:0;transition:opacity .2s ease-in-out;background:var(--dsw-alias-label-primary,#f9fafb);color:var(--dsw-alias-bg-layer-3,#353638);box-shadow:none;';
                 node.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
                 rec = { node: node, entry: entry };
                 node.addEventListener('click', function (e) {
@@ -1006,6 +1006,13 @@ window.__ModuleLoader__.load({
               // so the two round buttons line up in one column.
               rec.node.style.left = Math.round(r.right - 21) + 'px';
               rec.node.style.top = Math.round(r.top + 24) + 'px';
+              // Same visibility rule as the official remove (×) button: hidden
+              // until the pointer is over the pending attachment card (or over
+              // the pencil itself, so moving onto it keeps it awake).
+              const card = img.parentElement ? img.parentElement.parentElement : null;
+              const hovered = !!((card && card.matches(':hover')) || rec.node.matches(':hover'));
+              rec.node.style.opacity = hovered ? '1' : '0';
+              rec.node.style.pointerEvents = hovered ? 'auto' : 'none';
             }
           }
           nodes.forEach(function (rec, id) {
