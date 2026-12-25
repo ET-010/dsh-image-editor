@@ -195,10 +195,12 @@ window.__ModuleLoader__.load({
     function iconButtonStyle(active) {
       return {
         width: 34, height: 34, padding: 0, display: 'inline-grid', placeItems: 'center',
-        border: '1px solid ' + (active ? 'var(--dsw-alias-brand-primary, #2563eb)' : 'transparent'),
+        // brand-primary resolves to neutral ink in the DSH token sheet; the
+        // business-blue token stays visibly blue in both palettes.
+        border: '1px solid ' + (active ? 'var(--dsw-alias-state-business-primary, #2563eb)' : 'transparent'),
         borderRadius: 8,
         background: active ? 'var(--dsw-alias-bg-interactive-selected, rgba(37,99,235,.12))' : 'transparent',
-        color: active ? 'var(--dsw-alias-brand-primary, #2563eb)' : 'var(--dsw-alias-label-primary, #111827)',
+        color: active ? 'var(--dsw-alias-state-business-primary, #2563eb)' : 'var(--dsw-alias-label-primary, #111827)',
         cursor: 'pointer',
       };
     }
@@ -215,8 +217,12 @@ window.__ModuleLoader__.load({
     function primaryButtonStyle(disabled) {
       return {
         height: 34, padding: '0 18px', borderRadius: 8, border: 'none',
-        background: disabled ? 'rgba(37,99,235,.45)' : 'var(--dsw-alias-brand-primary, #2563eb)',
-        color: '#ffffff', cursor: disabled ? 'default' : 'pointer',
+        // Same semantic pair as the official primary send control: info fill +
+        // on-color ink, with the disabled state carried by opacity.
+        background: 'var(--dsw-alias-button-info-fill, #3b82f6)',
+        color: 'var(--dsw-alias-label-on-color, #ffffff)',
+        opacity: disabled ? 0.4 : 1,
+        cursor: disabled ? 'not-allowed' : 'pointer',
         fontSize: 13, fontWeight: 600, font: 'inherit',
       };
     }
@@ -224,7 +230,7 @@ window.__ModuleLoader__.load({
     const DIALOG_CSS = [
       '.dsh-image-editor::backdrop{background:rgba(15,23,42,.62);backdrop-filter:blur(2px)}',
       '.dsh-image-editor{font-family:inherit}',
-      '.dsh-image-editor input[type="range"]{accent-color:#2563eb}',
+      '.dsh-image-editor input[type="range"]{accent-color:var(--dsw-alias-state-business-primary, #2563eb)}',
       '.dsh-image-editor .dsh-ie-btn:hover:not(:disabled){filter:brightness(.96)}',
       '.dsh-image-editor .dsh-ie-icon:hover:not(:disabled){background:var(--dsw-alias-bg-hover, rgba(0,0,0,.05))}',
     ].join('');
@@ -258,6 +264,7 @@ window.__ModuleLoader__.load({
       const historyRef = React.useRef({ undo: [], redo: [] });
       const drawingRef = React.useRef(null);
       const textDraftRef = React.useRef(null);
+      const textInputRef = React.useRef(null);
       const restoreRef = React.useRef(0);
       const doneRef = React.useRef(onDone);
       doneRef.current = onDone;
@@ -397,6 +404,12 @@ window.__ModuleLoader__.load({
         window.addEventListener('keydown', onKeyDown);
         return function () { window.removeEventListener('keydown', onKeyDown); };
       }, []);
+      const textKey = textDraft ? textDraft.x + ':' + textDraft.y : '';
+      React.useEffect(function () {
+        if (!textDraft) return;
+        const el = textInputRef.current;
+        if (el) el.focus();
+      }, [textKey]);
 
       function cancelDrawing() {
         const d = drawingRef.current;
@@ -424,6 +437,10 @@ window.__ModuleLoader__.load({
         if (!canvas) return;
         const pt = pointOf(e, canvas);
         if (tool === 'text') {
+          // Keep focus on the input rendered below: without this the browser's
+          // default mousedown action blurs the auto-focused input at once and
+          // the empty draft is closed before anything can be typed.
+          e.preventDefault();
           const rect = canvas.getBoundingClientRect();
           const draft = {
             x: pt.x,
@@ -665,7 +682,7 @@ window.__ModuleLoader__.load({
             width: 22, height: 22, padding: 0, borderRadius: '50%', cursor: 'pointer',
             background: c,
             border: '1px solid rgba(0,0,0,.15)',
-            outline: active ? '2px solid var(--dsw-alias-brand-primary, #2563eb)' : 'none',
+            outline: active ? '2px solid var(--dsw-alias-state-business-primary, #2563eb)' : 'none',
             outlineOffset: 1,
           },
         });
@@ -773,6 +790,7 @@ window.__ModuleLoader__.load({
                 },
               }),
               textDraft ? h('input', {
+                ref: textInputRef,
                 autoFocus: true,
                 value: textDraft.value,
                 placeholder: t('text.placeholder'),
