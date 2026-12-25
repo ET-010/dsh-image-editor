@@ -938,6 +938,71 @@ window.__ModuleLoader__.load({
         document.addEventListener('contextmenu', onPendingContextMenu, true);
         return function () { document.removeEventListener('contextmenu', onPendingContextMenu, true); };
       }, []);
+      React.useEffect(function () {
+        // Small always-visible pencil on every pending image thumbnail in the
+        // composer rail: it tells the user the thumbnail itself can be edited.
+        // The buttons live in their own fixed layer on <body>, positioned over
+        // the official thumbnails, so the React-owned rail DOM stays untouched.
+        const layer = document.createElement('div');
+        layer.className = 'dsh-ie-badges';
+        layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:40';
+        document.body.appendChild(layer);
+        const nodes = new Map();
+        let raf = 0;
+        let stopped = false;
+        function sync() {
+          if (stopped) return;
+          const seen = new Set();
+          const pending = pendingRef.current;
+          if (pending.size > 0) {
+            const imgs = document.querySelectorAll('[data-slot="conversation.input.attachments"] img');
+            for (let i = 0; i < imgs.length; i++) {
+              const img = imgs[i];
+              const entry = pending.get(img.currentSrc || img.src);
+              if (!entry) continue;
+              const r = img.getBoundingClientRect();
+              if (r.width === 0 || r.height === 0 || r.bottom < 0 || r.top > window.innerHeight) continue;
+              seen.add(entry.id);
+              let rec = nodes.get(entry.id);
+              if (!rec) {
+                const node = document.createElement('button');
+                node.type = 'button';
+                node.className = 'dsh-ie-pencil';
+                node.title = t('menu.edit');
+                node.setAttribute('aria-label', t('menu.edit') + (entry.name ? ': ' + entry.name : ''));
+                node.style.cssText = 'position:absolute;box-sizing:border-box;width:18px;height:18px;padding:0;border-radius:50%;display:grid;place-items:center;cursor:pointer;pointer-events:auto;border:1.5px solid var(--dsw-alias-bg-layer-1,#ffffff);background:var(--dsw-alias-button-info-fill,#3b82f6);color:#ffffff;box-shadow:0 1px 4px rgba(0,0,0,.35);';
+                node.innerHTML = '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
+                rec = { node: node, entry: entry };
+                node.addEventListener('click', function (e) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const current = rec.entry;
+                  openEditor({ url: current.url, name: current.name, mediaType: current.mediaType, replaceDraftId: current.id });
+                });
+                nodes.set(entry.id, rec);
+                layer.appendChild(node);
+              }
+              rec.entry = entry;
+              rec.node.style.left = Math.round(r.right - 4) + 'px';
+              rec.node.style.top = Math.round(r.bottom - 18) + 'px';
+            }
+          }
+          nodes.forEach(function (rec, id) {
+            if (!seen.has(id)) {
+              if (rec.node.parentNode) rec.node.parentNode.removeChild(rec.node);
+              nodes.delete(id);
+            }
+          });
+          raf = window.requestAnimationFrame(sync);
+        }
+        sync();
+        return function () {
+          stopped = true;
+          window.cancelAnimationFrame(raf);
+          layer.remove();
+          nodes.clear();
+        };
+      }, []);
       const ordinaryFlag = useSession(function (snapshot) {
         return snapshot ? snapshot.subagent === null : true;
       });
