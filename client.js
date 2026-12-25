@@ -986,8 +986,10 @@ window.__ModuleLoader__.load({
                 node.className = 'dsh-ie-pencil';
                 node.title = t('menu.edit');
                 node.setAttribute('aria-label', t('menu.edit') + (entry.name ? ': ' + entry.name : ''));
-                node.style.cssText = 'position:absolute;box-sizing:border-box;width:18px;height:18px;padding:0;border-radius:50%;display:grid;place-items:center;cursor:pointer;pointer-events:auto;border:1.5px solid var(--dsw-alias-bg-layer-1,#ffffff);background:var(--dsw-alias-button-info-fill,#3b82f6);color:#ffffff;box-shadow:0 1px 4px rgba(0,0,0,.35);';
-                node.innerHTML = '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
+                // Same look as the official remove (×) button beside it: a
+                // round label-primary chip with a dark glyph, no border.
+                node.style.cssText = 'position:absolute;box-sizing:border-box;width:18px;height:18px;padding:0;border:0;border-radius:50%;display:grid;place-items:center;cursor:pointer;pointer-events:auto;background:var(--dsw-alias-label-primary,#f9fafb);color:var(--dsw-alias-bg-layer-3,#353638);box-shadow:none;';
+                node.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
                 rec = { node: node, entry: entry };
                 node.addEventListener('click', function (e) {
                   e.preventDefault();
@@ -999,9 +1001,10 @@ window.__ModuleLoader__.load({
                 layer.appendChild(node);
               }
               rec.entry = entry;
-              // Right edge of the thumbnail, directly below the official
-              // remove (×) button, so the two actions line up vertically.
-              rec.node.style.left = Math.round(r.right - 24) + 'px';
+              // Same right inset as the official remove (×) button (21px from
+              // the thumbnail's right edge), directly below it with a 3px gap,
+              // so the two round buttons line up in one column.
+              rec.node.style.left = Math.round(r.right - 21) + 'px';
               rec.node.style.top = Math.round(r.top + 24) + 'px';
             }
           }
