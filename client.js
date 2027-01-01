@@ -57,6 +57,8 @@ window.__ModuleLoader__.load({
       'exportFailed': '导出图片失败',
       'unavailable': '当前会话暂不可用，请稍后重试',
       'busy': '当前会话正在提交，请稍后再试',
+      'steer.addFailed': '未能把编辑后的图片加入「插话」框，请确认「插话」插件仍在运行且图片数量未超限',
+      'steer.removeFailed': '编辑后的图片已加入「插话」框，但原图没有自动移除，请手动点掉原图',
       'saving': '正在放入输入框…',
       'preview.alt': '图片预览',
     };
@@ -91,6 +93,8 @@ window.__ModuleLoader__.load({
       'exportFailed': 'Failed to export image',
       'unavailable': 'The session is unavailable right now. Please try again shortly.',
       'busy': 'The composer is submitting. Please try again shortly.',
+      'steer.addFailed': 'Could not add the edited image to the Steer box. Make sure the Steer plugin is still active and the image limit is not reached.',
+      'steer.removeFailed': 'The edited image was added to the Steer box, but the original could not be removed automatically. Please remove the original manually.',
       'saving': 'Adding to composer…',
       'preview.alt': 'Image preview',
     };
@@ -120,6 +124,105 @@ window.__ModuleLoader__.load({
     function subscribeEditor(listener) {
       editor.listeners.add(listener);
       return function () { editor.listeners.delete(listener); };
+    }
+    function openEditorFor(entry) {
+      const next = { url: entry.url, name: entry.name, mediaType: entry.mediaType };
+      if (entry.id) next.replaceDraftId = entry.id;
+      if (entry.steerUrl) {
+        next.steerUrl = entry.steerUrl;
+        next.steerRoot = entry.steerRoot;
+      }
+      openEditor(next);
+    }
+
+    // ------------------------------------------------------------------
+    // Compatibility with the community "插话" (dsh-steer-note) plugin. Its
+    // pending images live in that plugin's own state and never pass through
+    // the official composer attachment rail, so we append the edited copy
+    // through its hidden file input and then click the remove button of the
+    // original preview once the new preview has appeared.
+    // ------------------------------------------------------------------
+    function steerError(code, message) {
+      const err = new Error(message || code);
+      err.code = code;
+      return err;
+    }
+    function steerPoll(timeoutMs, check) {
+      const deadline = Date.now() + timeoutMs;
+      return new Promise(function (resolve) {
+        function tick() {
+          let value = null;
+          try { value = check(); } catch (e) { value = null; }
+          if (value) return resolve(value);
+          if (Date.now() > deadline) return resolve(null);
+          window.setTimeout(tick, 60);
+        }
+        tick();
+      });
+    }
+    function findSteerRoot(target) {
+      const root = target && target.steerRoot;
+      if (root && root.isConnected) return root;
+      const roots = document.querySelectorAll('.dsh-steer-note-root');
+      const url = target && target.steerUrl;
+      if (url) {
+        for (let i = 0; i < roots.length; i++) {
+          const imgs = roots[i].querySelectorAll('.dsh-steer-note-preview img');
+          for (let j = 0; j < imgs.length; j++) {
+            if (imgs[j].src === url) return roots[i];
+          }
+        }
+      }
+      return roots.length === 1 ? roots[0] : null;
+    }
+    async function addToSteerNote(target, file) {
+      const root = findSteerRoot(target);
+      if (!root) throw steerError('steerAdd');
+      const input = root.querySelector('input[type="file"]');
+      if (!input) throw steerError('steerAdd');
+      const before = new Set();
+      const imgsBefore = root.querySelectorAll('.dsh-steer-note-preview img');
+      for (let i = 0; i < imgsBefore.length; i++) before.add(imgsBefore[i].src);
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      const added = await steerPoll(8000, function () {
+        const imgs = root.querySelectorAll('.dsh-steer-note-preview img');
+        for (let i = 0; i < imgs.length; i++) {
+          if (!before.has(imgs[i].src)) return imgs[i].src;
+        }
+        return null;
+      });
+      if (!added) throw steerError('steerAdd');
+      return added;
+    }
+    async function removeFromSteerNote(target) {
+      const root = findSteerRoot(target);
+      if (!root) return true;
+      const oldUrl = target && target.steerUrl;
+      if (!oldUrl) return true;
+      function oldPreview() {
+        const items = root.querySelectorAll('.dsh-steer-note-preview');
+        for (let i = 0; i < items.length; i++) {
+          const img = items[i].querySelector('img');
+          if (img && img.src === oldUrl) return items[i];
+        }
+        return null;
+      }
+      if (!oldPreview()) return true;
+      const clicked = await steerPoll(4000, function () {
+        const item = oldPreview();
+        if (!item) return true;
+        const btn = item.querySelector('button');
+        if (!btn || btn.disabled) return null;
+        btn.click();
+        return true;
+      });
+      if (!clicked) throw steerError('steerRemove');
+      const gone = await steerPoll(4000, function () { return !oldPreview(); });
+      if (!gone) throw steerError('steerRemove');
+      return true;
     }
 
     // ------------------------------------------------------------------
@@ -410,6 +513,7 @@ window.__ModuleLoader__.load({
       const fitRef = React.useRef(1);
       const zoomAnchorRef = React.useRef(null);
       const panRef = React.useRef(null);
+      const steerAddedRef = React.useRef(false);
       const doneRef = React.useRef(onDone);
       doneRef.current = onDone;
       zoomRef.current = zoom;
@@ -937,6 +1041,22 @@ window.__ModuleLoader__.load({
         } catch (e) {
           file = new File([blob], baseName + '-edited.png', { type: 'image/png' });
         }
+        if (target && target.steerUrl) {
+          try {
+            if (!steerAddedRef.current) {
+              await addToSteerNote(target, file);
+              steerAddedRef.current = true;
+            }
+            await removeFromSteerNote(target);
+            setSaving(false);
+            onDone();
+          } catch (error) {
+            const code = error && error.code;
+            setSaving(false);
+            setSaveError(code === 'steerRemove' ? t('steer.removeFailed') : code === 'steerAdd' ? t('steer.addFailed') : String(error && error.message ? error.message : error));
+          }
+          return;
+        }
         const conversation = conversationOf();
         if (!conversation || typeof conversation.createDrafts !== 'function' || !inputActions || typeof inputActions.addAttachments !== 'function') {
           setSaving(false);
@@ -1284,6 +1404,21 @@ window.__ModuleLoader__.load({
         function onPendingContextMenu(e) {
           const el = e.target;
           if (!el || el.tagName !== 'IMG' || typeof el.closest !== 'function') return;
+          const steerPreview = el.closest('.dsh-steer-note-preview');
+          if (steerPreview) {
+            const src = el.currentSrc || el.src;
+            if (!src) return;
+            e.preventDefault();
+            e.stopPropagation();
+            openEditor({
+              url: src,
+              name: el.alt || '',
+              mediaType: 'image/png',
+              steerUrl: src,
+              steerRoot: el.closest('.dsh-steer-note-root'),
+            });
+            return;
+          }
           if (!el.closest('[data-slot="conversation.input.attachments"]')) return;
           const entry = pendingRef.current.get(el.currentSrc || el.src);
           if (!entry) return;
@@ -1335,7 +1470,7 @@ window.__ModuleLoader__.load({
                   e.preventDefault();
                   e.stopPropagation();
                   const current = rec.entry;
-                  openEditor({ url: current.url, name: current.name, mediaType: current.mediaType, replaceDraftId: current.id });
+                  openEditorFor(current);
                 });
                 nodes.set(entry.id, rec);
                 layer.appendChild(node);
@@ -1354,6 +1489,42 @@ window.__ModuleLoader__.load({
               rec.node.style.opacity = hovered ? '1' : '0';
               rec.node.style.pointerEvents = hovered ? 'auto' : 'none';
             }
+          }
+          const steerImgs = document.querySelectorAll('.dsh-steer-note-preview img');
+          for (let i = 0; i < steerImgs.length; i++) {
+            const img = steerImgs[i];
+            const src = img.currentSrc || img.src;
+            if (!src) continue;
+            const r = img.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0 || r.bottom < 0 || r.top > window.innerHeight) continue;
+            const root = typeof img.closest === 'function' ? img.closest('.dsh-steer-note-root') : null;
+            if (!root) continue;
+            const key = 'steer|' + src;
+            const entry = { url: src, name: img.alt || '', mediaType: 'image/png', steerUrl: src, steerRoot: root };
+            seen.add(key);
+            let rec = nodes.get(key);
+            if (!rec) {
+              const node = document.createElement('button');
+              node.type = 'button';
+              node.className = 'dsh-ie-pencil';
+              node.title = t('menu.edit');
+              node.setAttribute('aria-label', t('menu.edit') + (entry.name ? ': ' + entry.name : ''));
+              node.style.cssText = 'position:absolute;box-sizing:border-box;width:18px;height:18px;padding:0;border:0;border-radius:50%;display:grid;place-items:center;cursor:pointer;z-index:2;background:var(--dsw-alias-label-primary,#f9fafb);color:var(--dsw-alias-bg-layer-3,#353638);box-shadow:none;';
+              node.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
+              rec = { node: node, entry: entry };
+              node.addEventListener('click', function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                openEditorFor(rec.entry);
+              });
+              nodes.set(key, rec);
+              layer.appendChild(node);
+            }
+            rec.entry = entry;
+            rec.node.style.left = Math.round(r.right - 20) + 'px';
+            rec.node.style.top = Math.round(r.bottom - 20) + 'px';
+            rec.node.style.opacity = '1';
+            rec.node.style.pointerEvents = 'auto';
           }
           nodes.forEach(function (rec, id) {
             if (!seen.has(id)) {

@@ -16,6 +16,7 @@
 - **撤销 / 重做**：`Ctrl+Z` / `Ctrl+Y`（或 `Ctrl+Shift+Z`），最多 12 步。
 - **成品进输入框**：点「完成」，导出 PNG 并作为待发送附件填入当前会话输入框，保留缩略图、可移除、可继续添加文字。与原图共存，不修改原图。
 - **待发送图原地替换**：从待发送缩略图进入编辑的，完成后新图会替换原待发送附件（旧草稿释放），不会多出一张、也不会自动发送。
+- **支持「插话」框**：在插话（dsh-steer-note）的待发送图片上，右下角的小铅笔或右键菜单同样可以打开编辑器；完成后编辑后的图片会替换回插话框，原图自动移除，不自动发送。
 - **自适应**：超大图按最长边 2560px 缩放，避免浏览器画布内存问题。
 - **深浅主题**：对话框跟随 DSH 主题变量。
 - **中英双语**：界面文案随 DSH 语言切换。
@@ -76,6 +77,7 @@ dsh-image-editor/
 - 通过 `ctx.slots.register({ name: 'conversation.input.dock', ... })` 在会话作用域挂载无占位组件，从而拿到 `sessionId`、`inputActions`、`useSession`、`useInput`。
 - 待发送附件：在 document 捕获阶段监听 `contextmenu`，匹配 `[data-slot="conversation.input.attachments"]` 内的缩略图 `img`，并用 `conversation.resolveDraftAttachments(input.attachmentIds)` 把预览 blob URL 解析回草稿附件；编辑完成后 `addAttachments` 新草稿、`removeAttachment` + `releaseDraftAttachment` 旧草稿，实现原地替换。
 - 完成时调用 `ctx.get('conversation').createDrafts(sessionId, [file], ordinary)` 生成 `image` 类型的草稿附件，再用 `inputActions.addAttachments(ids)` 放进输入框；失败时 `releaseDraftAttachments` 回收。
+- 「插话」（dsh-steer-note）框的待发送图片不走官方附件槽：通过 `.dsh-steer-note-root` / `.dsh-steer-note-preview` 识别它的缩略图、隐藏文件输入框和移除按钮；完成时先经文件输入框加入新图，再点掉原预览。
 - 编辑器为原生 `<dialog>` + `<canvas>`，无第三方依赖。
 
 ## 已知限制
